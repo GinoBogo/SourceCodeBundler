@@ -108,16 +108,34 @@ ERROR_MSG_MERGE   = f"{SEPARATOR_MARKER} ERROR:"
 END_ERROR_MERGE   = f"{SEPARATOR_MARKER} END ERROR:"
 
 BUNDLE_HEADER_LINES = [
-    "Source Code Bundler bundle",
-    "This file contains multiple source files merged into one.",
-    "The file index below lists each relative path, size in KB, and line count.",
-    "File sections are delimited by these comment markers:",
-    f"- {START_FILE_MERGE} <path>",
-    f"- {END_FILE_MERGE} <path>",
-    "Unreadable files are represented by error blocks.",
-    "Preserve each file's original formatting (indentation, spacing, line endings) when reading or editing.",
-    "Do not reformat source code or modify marker lines unless explicitly requested.",
-    "Restore files with: source_code_bundler.py --split <bundle> <output_dir>",
+    "=" * 78,
+    "SOURCE CODE BUNDLER — AGENT READ ME",
+    "=" * 78,
+    "format: source_code_bundle",
+    f"version: {VERSION}",
+    "",
+    "RULES:",
+    "1. Never edit, remove, or reformat [[ SCB ]] marker lines.",
+    "2. Preserve file order, indentation, whitespace, and line endings exactly.",
+    "3. Do not format or lint the bundle itself.",
+    "4. Keep [[ SCB-ESCAPE ]] prefixes intact; they encode literal content.",
+    "5. PATCH MODE: use exact relative paths, verified line numbers, and real context; never guess hunk offsets (`--strip` default 0).",
+    "",
+    "STRUCTURE:",
+    "1. METADATA (this header)",
+    "2. FILE INDEX (path | KB | lines, or [Error reading file])",
+    "3. FILE BLOCKS (source between START/END markers; error blocks use ERROR markers)",
+    "",
+    "MARKERS:",
+    f"- Start: {START_FILE_MERGE} <path>",
+    f"- End:   {END_FILE_MERGE} <path>",
+    f"- Error: {START_ERROR_MERGE} <path> ... {END_ERROR_MERGE} <path>",
+    "",
+    "READING:",
+    "- Each START/END pair is one verbatim file; the marker path is its relative path.",
+    "- Return edits only inside FILE BLOCKS. Keep markers, metadata, and the index intact.",
+    "- Restore with: python source_code_bundler.py --split <bundle> <output_dir>",
+    "=" * 78,
 ]
 
 # Split Regex Patterns
@@ -171,9 +189,7 @@ def _relative_display_paths(files: list[Path]) -> list[str]:
     if not files:
         return []
     common_base = os.path.commonpath([str(fp.parent) for fp in files])
-    return [
-        Path(os.path.relpath(str(fp), common_base)).as_posix() for fp in files
-    ]
+    return [Path(os.path.relpath(str(fp), common_base)).as_posix() for fp in files]
 
 
 def _detect_bom_encoding(data: bytes) -> str | None:
@@ -618,10 +634,14 @@ def _write_bundle(
 
                 except (OSError, UnicodeError) as e:
                     error_msg = (
-                        "Cannot read file (binary or unsupported encoding)"
-                        if isinstance(e, UnicodeDecodeError)
-                        else str(e)
-                    ).replace("\r", " ").replace("\n", " ")
+                        (
+                            "Cannot read file (binary or unsupported encoding)"
+                            if isinstance(e, UnicodeDecodeError)
+                            else str(e)
+                        )
+                        .replace("\r", " ")
+                        .replace("\n", " ")
+                    )
                     s = f"{markers['err_start']}\n{markers['err_msg_prefix']} {error_msg}{markers['err_msg_suffix']}\n{markers['err_end']}\n\n"
                     outfile.write(s)
                     total_chars += len(s)
@@ -1630,6 +1650,7 @@ class GMessageBox:
             rich_text=rich_text,
         )
 
+
 def select_directory(title: str = "Select Directory") -> str:
     """Opens a directory selection dialog.
 
@@ -1999,9 +2020,9 @@ class BundlerGUI:
 
         header = ttk.Frame(main, style="App.TFrame")
         header.grid(row=0, column=0, sticky="ew", pady=(0, 12))
-        ttk.Label(
-            header, text="Source Code Bundler", style="Header.TLabel"
-        ).pack(anchor="w")
+        ttk.Label(header, text="Source Code Bundler", style="Header.TLabel").pack(
+            anchor="w"
+        )
         ttk.Label(
             header,
             text="Merge, split, and patch source bundles with a clean workflow.",
@@ -2018,7 +2039,11 @@ class BundlerGUI:
         mode_row = ttk.Frame(mode_card, style="Surface.TFrame")
         mode_row.grid(row=1, column=0, sticky="w")
         self.mode_buttons = []
-        for value, label in (("merge", "Merge"), ("split", "Split"), ("patch", "Patch")):
+        for value, label in (
+            ("merge", "Merge"),
+            ("split", "Split"),
+            ("patch", "Patch"),
+        ):
             mode_button = ttk.Radiobutton(
                 mode_row,
                 text=label,
@@ -2257,9 +2282,7 @@ class BundlerGUI:
         file_menu.add_cascade(label="Recent Projects", menu=self.recent_menu)
         file_menu.add_command(label="Clear History", command=self.clear_history)
         file_menu.add_separator()
-        file_menu.add_command(
-            label="Exit", accelerator="Ctrl+Q", command=self.on_close
-        )
+        file_menu.add_command(label="Exit", accelerator="Ctrl+Q", command=self.on_close)
         menubar.add_cascade(label="File", menu=file_menu)
 
         tools_menu = tk.Menu(menubar, tearoff=0)
@@ -2492,9 +2515,7 @@ class BundlerGUI:
         self.status_dot.configure(foreground=colors.get(level, colors["info"]))
 
     def _update_summary(self) -> None:
-        active_extensions = sum(
-            1 for var in self.extension_vars.values() if var.get()
-        )
+        active_extensions = sum(1 for var in self.extension_vars.values() if var.get())
         active_filters = sum(
             1 for rule in self.filter_rules if rule.get("active", True)
         )
@@ -2584,9 +2605,7 @@ class BundlerGUI:
         ]
         source_files_mode = self.source_files_mode.get()
         self._operation_source = (
-            ";".join(source_files)
-            if mode == "merge" and source_files_mode
-            else src
+            ";".join(source_files) if mode == "merge" and source_files_mode else src
         )
 
         self.operation_running = True
@@ -2766,9 +2785,7 @@ class BundlerGUI:
         existing = [path for path in self.recent_projects if os.path.exists(path)]
         self.recent_projects = existing
         if not existing:
-            self.recent_menu.add_command(
-                label="No recent projects", state="disabled"
-            )
+            self.recent_menu.add_command(label="No recent projects", state="disabled")
             return
         for path in existing:
             label = f"{os.path.basename(path)} — {os.path.dirname(path)}"

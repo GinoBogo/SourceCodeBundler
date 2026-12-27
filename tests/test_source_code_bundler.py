@@ -1412,9 +1412,10 @@ class TestRegressionFixes(unittest.TestCase):
 
         with open(bundle, "r", encoding="utf-8") as f:
             content = f.read()
-        self.assertIn("Source Code Bundler bundle", content)
-        self.assertIn("original formatting", content)
-        self.assertIn("Do not reformat source code", content)
+        self.assertIn("SOURCE CODE BUNDLER — AGENT READ ME", content)
+        self.assertIn("PATCH MODE:", content)
+        self.assertIn("Preserve file order", content)
+        self.assertIn("never guess hunk offsets", content)
         self.assertIn(source_code_bundler.START_FILE_INDEX, content)
 
     def test_css_bundle_header_uses_css_comments(self):
@@ -1426,10 +1427,11 @@ class TestRegressionFixes(unittest.TestCase):
         )
 
         with open(bundle, "r", encoding="utf-8") as f:
-            first_line = f.readline().strip()
+            content = f.read()
+        first_line = content.splitlines()[0].strip()
         self.assertTrue(first_line.startswith("/*"))
         self.assertTrue(first_line.endswith("*/"))
-        self.assertIn("Source Code Bundler bundle", first_line)
+        self.assertIn("/* SOURCE CODE BUNDLER — AGENT READ ME */", content)
 
     def test_utf16_bom_file_is_read(self):
         content = "print('utf16')\n"
@@ -1443,7 +1445,10 @@ class TestRegressionFixes(unittest.TestCase):
         )
 
         with open(bundle, "r", encoding="utf-8") as f:
-            self.assertNotIn("START ERROR", f.read())
+            bundle_text = f.read()
+        self.assertNotIn(
+            f"# {source_code_bundler.START_ERROR_MERGE}", bundle_text
+        )
 
         out_dir = os.path.join(self.test_dir, "split")
         source_code_bundler.split_source_code(bundle, out_dir)
