@@ -214,12 +214,12 @@ class TestSourceCodeBundler(unittest.TestCase):
         self.assertIn("STYLE.CSS", content)
 
     def test_merge_empty_directory(self):
-        """Test merging an empty directory produces an empty file."""
-        source_code_bundler.merge_source_folder(
-            self.src_dir, self.bundle_file, extensions=[".py"]
-        )
-        self.assertTrue(os.path.exists(self.bundle_file))
-        self.assertEqual(os.path.getsize(self.bundle_file), 0)
+        """Test merging an empty directory raises a ValueError."""
+        with self.assertRaises(ValueError):
+            source_code_bundler.merge_source_folder(
+                self.src_dir, self.bundle_file, extensions=[".py"]
+            )
+        self.assertFalse(os.path.exists(self.bundle_file))
 
     # ============================================================================
     # Comment Syntax and Formatting Tests
@@ -1275,9 +1275,313 @@ class TestSourceCodeBundler(unittest.TestCase):
         """Test that the CLI correctly handles the --patch argument."""
         test_args = ["source_code_bundler.py", "--patch", "test.patch", "target_dir"]
         with patch.object(sys, "argv", test_args):
-            source_code_bundler.run_cli()
+            result = source_code_bundler.run_cli()
 
-        mock_apply_patch.assert_called_once_with("test.patch", "target_dir")
+        self.assertEqual(result, 0)
+        mock_apply_patch.assert_called_once_with(
+            "test.patch", "target_dir", strip=0
+        )
+
+
+class TestRegressionFixes(unittest.TestCase):
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+        self.src_dir = os.path.join(self.test_dir, "src")
+        os.makedirs(self.src_dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def _write(self, path, content, encoding="utf-8"):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding=encoding, newline="") as f:
+            f.write(content)
+
+    def test_single_file_source_bundle_roundtrip(self):
+        source = os.path.join(self.src_dir, "one.py")
+        self._write(source, "print('one')\n")
+        bundle = os.path.join(self.test_dir, "one_bundle.py")
+
+        source_code_bundler.merge_source_files([source], bundle)
+
+        with open(bundle, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("START FILE: one.py", content)
+
+        out_dir = os.path.join(self.test_dir, "split")
+        source_code_bundler.split_source_code(bundle, out_dir)
+        self.assertTrue(os.path.isfile(os.path.join(out_dir, "one.py")))
+        self.assertFalse(os.path.exists(out_dir + "_1"))
+
+    def test_hidden_ancestor_directory_is_merged(self):
+        hidden_dir = os.path.join(self.test_dir, ".hidden_root", "project")
+        os.makedirs(hidden_dir)
+        self._write(os.path.join(hidden_dir, "a.py"), "print('hidden')\n")
+        bundle = os.path.join(self.test_dir, "bundle.py")
+
+        tokens = source_code_bundler.merge_source_folder(
+            hidden_dir, bundle, extensions=[".py"]
+        )
+
+        self.assertGreater(tokens, 0)
+        with open(bundle, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("START FILE: project/a.py", content)
+
+    def test_output_inside_source_is_excluded(self):
+        self._write(os.path.join(self.src_dir, "a.py"), "print('a')\n")
+        bundle = os.path.join(self.src_dir, "bundle.py")
+
+        source_code_bundler.merge_source_folder(
+            self.src_dir, bundle, extensions=[".py"]
+        )
+        first_size = os.path.getsize(bundle)
+        source_code_bundler.merge_source_folder(
+            self.src_dir, bundle, extensions=[".py"]
+        )
+
+        self.assertEqual(os.path.getsize(bundle), first_size)
+        with open(bundle, "r", encoding="utf-8") as f:
+            index = f.read().split(source_code_bundler.END_FILE_INDEX)[0]
+        self.assertNotIn("bundle.py", index)
+
+    def test_empty_extensions_raise(self):
+        source = os.path.join(self.src_dir, "a.py")
+        self._write(source, "print('a')\n")
+
+        with self.assertRaises(ValueError):
+            source_code_bundler.merge_source_folder(
+                self.src_dir,
+                os.path.join(self.test_dir, "out.py"),
+                extensions=[],
+            )
+        with self.assertRaises(ValueError):
+            source_code_bundler.merge_source_files(
+                [source],
+                os.path.join(self.test_dir, "out2.py"),
+                extensions=[],
+            )
+
+    def test_mixed_relative_and_absolute_source_paths(self):
+        self._write(os.path.join(self.src_dir, "a.py"), "print('a')\n")
+        other = os.path.join(self.test_dir, "b.py")
+        self._write(other, "print('b')\n")
+
+        old_cwd = os.getcwd()
+        self.addCleanup(os.chdir, old_cwd)
+        os.chdir(self.test_dir)
+
+        bundle = os.path.join(self.test_dir, "mixed.py")
+        source_code_bundler.merge_source_files(["src/a.py", os.path.abspath(other)], bundle)
+
+        self.assertTrue(os.path.isfile(bundle))
+        with open(bundle, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("START FILE: src/a.py", content)
+        self.assertIn("START FILE: b.py", content)
+
+    def test_marker_like_content_roundtrip(self):
+        content = (
+            "# [[ SCB ]] START FILE: fake.py\n"
+            "print('real')\n"
+            "[[ SCB-ESCAPE ]] already\n"
+        )
+        self._write(os.path.join(self.src_dir, "tricky.py"), content)
+        bundle = os.path.join(self.test_dir, "bundle.py")
+
+        source_code_bundler.merge_source_folder(
+            self.src_dir, bundle, extensions=[".py"]
+        )
+
+        out_dir = os.path.join(self.test_dir, "split")
+        source_code_bundler.split_source_code(bundle, out_dir)
+        restored = os.path.join(out_dir, os.path.basename(self.src_dir), "tricky.py")
+        self.assertTrue(os.path.isfile(restored))
+        with open(restored, "r", encoding="utf-8", newline="") as f:
+            self.assertEqual(f.read(), content)
+        self.assertFalse(os.path.exists(os.path.join(out_dir, "fake.py")))
+
+    def test_utf16_bom_file_is_read(self):
+        content = "print('utf16')\n"
+        utf16_path = os.path.join(self.src_dir, "u.py")
+        with open(utf16_path, "w", encoding="utf-16") as f:
+            f.write(content)
+        bundle = os.path.join(self.test_dir, "bundle.py")
+
+        source_code_bundler.merge_source_folder(
+            self.src_dir, bundle, extensions=[".py"]
+        )
+
+        with open(bundle, "r", encoding="utf-8") as f:
+            self.assertNotIn("START ERROR", f.read())
+
+        out_dir = os.path.join(self.test_dir, "split")
+        source_code_bundler.split_source_code(bundle, out_dir)
+        restored = os.path.join(out_dir, os.path.basename(self.src_dir), "u.py")
+        with open(restored, "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), content)
+
+    def test_split_rejects_symlink_escape(self):
+        out_dir = os.path.join(self.test_dir, "out")
+        outside = os.path.join(self.test_dir, "outside")
+        os.makedirs(out_dir)
+        os.makedirs(outside)
+        try:
+            os.symlink(outside, os.path.join(out_dir, "link"))
+        except (OSError, NotImplementedError):
+            self.skipTest("Symlinks are not supported in this environment")
+
+        bundle = os.path.join(self.test_dir, "bundle.txt")
+        with open(bundle, "w", encoding="utf-8") as f:
+            f.write(
+                "# [[ SCB ]] START FILE: link/evil.py\n"
+                "print('evil')\n"
+                "# [[ SCB ]] END FILE: link/evil.py\n\n"
+            )
+
+        source_code_bundler.split_source_code(bundle, out_dir)
+        self.assertFalse(os.path.exists(os.path.join(outside, "evil.py")))
+
+    def test_atomic_output_cleanup_on_replace_failure(self):
+        self._write(os.path.join(self.src_dir, "a.py"), "print('a')\n")
+        bundle = os.path.join(self.test_dir, "bundle.py")
+        with open(bundle, "w", encoding="utf-8") as f:
+            f.write("OLD")
+
+        with (
+            patch("source_code_bundler.os.replace", side_effect=OSError("simulated")),
+            self.assertRaises(OSError),
+        ):
+            source_code_bundler.merge_source_folder(
+                self.src_dir, bundle, extensions=[".py"]
+            )
+
+        with open(bundle, "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "OLD")
+        leftovers = [
+            name for name in os.listdir(self.test_dir) if name.startswith(".bundle.py.")
+        ]
+        self.assertEqual(leftovers, [])
+
+    def test_load_config_returns_empty_on_oserror(self):
+        original = source_code_bundler.CONFIG_FILE
+        self.addCleanup(setattr, source_code_bundler, "CONFIG_FILE", original)
+        source_code_bundler.CONFIG_FILE = self.test_dir
+        self.assertEqual(source_code_bundler.load_config(), {})
+
+    @patch("source_code_bundler.subprocess.run")
+    @patch("source_code_bundler.shutil.which", return_value="/usr/bin/patch")
+    def test_apply_patch_strip_argument(self, mock_which, mock_run):
+        mock_run.return_value.returncode = 0
+        source_code_bundler.apply_patch("p.patch", "target_dir", strip=2)
+        args, _ = mock_run.call_args
+        cmd = args[0]
+        self.assertIn("-p2", cmd)
+
+    @patch("builtins.print")
+    def test_cli_merge_missing_source_returns_one(self, mock_print):
+        out = os.path.join(self.test_dir, "out.py")
+        test_args = [
+            "source_code_bundler.py",
+            "--merge",
+            os.path.join(self.test_dir, "missing"),
+            out,
+        ]
+        with patch.object(sys, "argv", test_args):
+            result = source_code_bundler.run_cli()
+
+        self.assertEqual(result, 1)
+        self.assertFalse(os.path.exists(out))
+
+    @patch("builtins.print")
+    def test_cli_merge_requires_overwrite_for_existing_output(self, mock_print):
+        self._write(os.path.join(self.src_dir, "a.py"), "print('a')\n")
+        out = os.path.join(self.test_dir, "out.py")
+        with open(out, "w", encoding="utf-8") as f:
+            f.write("OLD")
+
+        args = ["source_code_bundler.py", "--merge", self.src_dir, out]
+        with patch.object(sys, "argv", args):
+            result = source_code_bundler.run_cli()
+        self.assertEqual(result, 1)
+        with open(out, "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "OLD")
+
+        with patch.object(sys, "argv", args + ["--overwrite"]):
+            result = source_code_bundler.run_cli()
+        self.assertEqual(result, 0)
+        with open(out, "r", encoding="utf-8") as f:
+            self.assertNotEqual(f.read(), "OLD")
+
+    @patch("builtins.print")
+    def test_cli_source_files_mode(self, mock_print):
+        a = os.path.join(self.src_dir, "a.py")
+        b = os.path.join(self.test_dir, "b.py")
+        self._write(a, "print('a')\n")
+        self._write(b, "print('b')\n")
+        out = os.path.join(self.test_dir, "out.py")
+        test_args = [
+            "source_code_bundler.py",
+            "--merge",
+            f"{a};{b}",
+            out,
+            "--source-files",
+        ]
+        with patch.object(sys, "argv", test_args):
+            result = source_code_bundler.run_cli()
+
+        self.assertEqual(result, 0)
+        with open(out, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("a.py", content)
+        self.assertIn("b.py", content)
+
+    def test_dedupe_filter_rules(self):
+        rules = [
+            {"rule": " node_modules ", "active": True},
+            {"rule": "NODE_MODULES", "active": False},
+            {"rule": "*.log", "active": False},
+            {"rule": "", "active": True},
+        ]
+        result = source_code_bundler._dedupe_filter_rules(rules)
+        self.assertEqual([rule["rule"] for rule in result], ["node_modules", "*.log"])
+        self.assertTrue(result[0]["active"])
+        self.assertFalse(result[1]["active"])
+
+    def test_cli_and_gui_guard_without_tkinter(self):
+        fake_modules = os.path.join(self.test_dir, "fake_modules")
+        os.makedirs(fake_modules)
+        self._write(
+            os.path.join(fake_modules, "tkinter.py"),
+            "raise ImportError('tkinter unavailable')\n",
+        )
+        env = os.environ.copy()
+        env["PYTHONPATH"] = fake_modules + os.pathsep + env.get("PYTHONPATH", "")
+        script = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "source_code_bundler.py",
+        )
+
+        cli_result = subprocess.run(
+            [sys.executable, script, "--help"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(cli_result.returncode, 0, cli_result.stderr)
+
+        gui_result = subprocess.run(
+            [sys.executable, script],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(gui_result.returncode, 1)
+        self.assertIn("Tkinter is required", gui_result.stderr)
 
 
 if __name__ == "__main__":

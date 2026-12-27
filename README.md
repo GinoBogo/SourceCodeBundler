@@ -25,8 +25,8 @@ A versatile Python utility designed to merge multiple source code files into a s
 
 ## Requirements
 
-- Python 3.x
-- Tkinter (usually included with standard Python installations)
+- Python 3.8+
+- Tkinter (required for GUI mode only)
 - System `patch` command (required for Patch Mode)
 
 ## Installation
@@ -65,10 +65,12 @@ The Options dialog supports saving and loading project files:
 5. **Cancel**: Discards changes and closes the Options dialog.
 
 Project files store:
+- Active operation mode and Source Files Mode state
+- Current source and destination paths
 - Selected file extensions
 - Filter rules and their active states
 - Overwrite mode preference
-- Recent source/destination paths (limited to one entry per operation type)
+- Per-mode source/destination history (up to 10 entries each)
 
 This allows you to:
 - Save different configurations for different projects
@@ -92,9 +94,41 @@ This allows you to:
 3. Click **Save As** (acts as directory selector) to choose the target directory where the patch should be applied.
 4. Click **Execute**.
 
+### Command-Line Interface (CLI)
+
+For non-interactive use, pass an operation argument:
+
+```bash
+# Merge a directory
+python source_code_bundler.py --merge /path/to/source bundle.py
+
+# Merge specific files (Source Files Mode)
+python source_code_bundler.py --merge "src/a.py;src/b.py" bundle.py --source-files
+
+# Split a bundle (add --overwrite to replace existing files)
+python source_code_bundler.py --split bundle.py /path/to/output --overwrite
+
+# Apply a patch with two leading path components stripped
+python source_code_bundler.py --patch changes.patch /path/to/target --strip 2
+```
+
+- `--extensions` sets the extension list for directory merges (default: `.py .rs .c .h .cpp .hpp .css .toml`).
+- `--overwrite` is required to replace an existing output file in merge mode and allows overwriting during split.
+- The CLI returns exit code `0` on success and `1` on operational errors.
+- `--strip` controls the `patch -p` value for patch mode (default `0`).
+
+### Behavior Notes
+
+- An empty extension selection or no matching files raises an error instead of producing an empty bundle.
+- Output files located inside the source directory are excluded from the merge.
+- Source directories under hidden ancestors are supported; hidden subdirectories remain excluded.
+- Source lines that resemble bundle markers are escaped during merge and restored during split.
+- UTF-8, UTF-16, and UTF-32 files with BOMs are supported; bundles are always written as UTF-8.
+- Split mode rejects paths that escape the output directory through `..` or symlinks.
+
 ## Configuration
 
-The application automatically creates a `source_code_bundler.json` file to store your preferences, such as window geometry and selected file extensions.
+The application stores preferences in `source_code_bundler.json` next to `source_code_bundler.py`, including window geometry, selected extensions, filter rules, and recent paths.
 
 ## License
 

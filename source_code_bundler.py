@@ -11,7 +11,11 @@ License: MIT
 Version: 1.1
 """
 
+from __future__ import annotations
+
 import argparse
+import codecs
+import contextlib
 import fnmatch
 import json
 import os
@@ -19,17 +23,29 @@ import re
 import shutil
 import subprocess
 import sys
-import tkinter as tk
+import tempfile
+import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from tkinter import filedialog, ttk
+from queue import Empty, Queue
 from typing import Any, cast
+
+try:
+    import tkinter as tk
+    from tkinter import filedialog, ttk
+except ImportError:  # pragma: no cover
+    tk = None
+    filedialog = None
+    ttk = None
 
 # ==============================================================================
 # Constants
 
 # fmt: off
-CONFIG_FILE        = "source_code_bundler.json"
+CONFIG_FILE        = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "source_code_bundler.json"
+)
 GUI_CHECKED_CHAR   = "✓"
 GUI_UNCHECKED_CHAR = "☐"
 FILE_ENCODINGS     = ["utf-8", "cp1252", "latin-1"]
@@ -57,6 +73,8 @@ COMMENT_SYNTAX = {
 }
 
 SEPARATOR_MARKER = "[[ SCB ]]"
+CONTENT_ESCAPE_MARKER = "[[ SCB-ESCAPE ]]"
+CONTENT_ESCAPE_PREFIX = f"{CONTENT_ESCAPE_MARKER} "
 
 # Index Constants
 START_FILE_INDEX  = f"{SEPARATOR_MARKER} FILE INDEX START"
@@ -88,6 +106,67 @@ ERROR_MSG_SPLIT   = _create_split_pattern(ERROR_MSG_MERGE)
 END_ERROR_SPLIT   = _create_split_pattern(END_ERROR_MERGE)
 # fmt: on
 
+_CONTENT_SPLIT_PATTERNS = (
+    START_FILE_SPLIT,
+    END_FILE_SPLIT,
+    START_ERROR_SPLIT,
+    ERROR_MSG_SPLIT,
+    END_ERROR_SPLIT,
+)
+
+
+def _needs_marker_escape(line: str) -> bool:
+    """Checks if a content line could be mistaken for a bundle marker."""
+    stripped = line.strip()
+    if stripped.startswith(CONTENT_ESCAPE_MARKER):
+        return True
+    return any(pattern.match(stripped) for pattern in _CONTENT_SPLIT_PATTERNS)
+
+
+def _escape_content(content: str) -> str:
+    """Escapes content lines that would otherwise be parsed as markers."""
+    if SEPARATOR_MARKER not in content and CONTENT_ESCAPE_MARKER not in content:
+        return content
+    return "".join(
+        f"{CONTENT_ESCAPE_PREFIX}{line}" if _needs_marker_escape(line) else line
+        for line in content.splitlines(keepends=True)
+    )
+
+
+def _relative_display_paths(files: list[Path]) -> list[str]:
+    """Builds POSIX relative display paths from a common parent directory."""
+    if not files:
+        return []
+    common_base = os.path.commonpath([str(fp.parent) for fp in files])
+    return [
+        Path(os.path.relpath(str(fp), common_base)).as_posix() for fp in files
+    ]
+
+
+def _detect_bom_encoding(data: bytes) -> str | None:
+    """Detects a BOM and returns the corresponding Python encoding."""
+    if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return "utf-32"
+    if data.startswith(codecs.BOM_UTF8):
+        return "utf-8-sig"
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return "utf-16"
+    return None
+
+
+def _dedupe_filter_rules(rules: list[dict]) -> list[dict]:
+    """Returns normalized filter rules with duplicates removed."""
+    seen = set()
+    result = []
+    for rule in rules:
+        normalized = str(rule.get("rule", "")).strip()
+        key = normalized.lower()
+        if not normalized or key in seen:
+            continue
+        seen.add(key)
+        result.append({"rule": normalized, "active": bool(rule.get("active", True))})
+    return result
+
 
 # ==============================================================================
 # Configuration Helpers
@@ -103,21 +182,32 @@ def load_config() -> dict:
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
             return json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError):
         return {}
 
 
 def save_config(config: dict) -> None:
-    """Saves configuration to the JSON file.
+    """Saves configuration to the JSON file atomically.
 
     Args:
         config: Configuration dictionary to save.
     """
+    tmp_path = None
     try:
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(config, f, indent=4)
+        config_dir = os.path.dirname(os.path.abspath(CONFIG_FILE)) or "."
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=config_dir, delete=False
+        ) as tmp:
+            json.dump(config, tmp, indent=4)
+            tmp_path = tmp.name
+        os.replace(tmp_path, CONFIG_FILE)
+        tmp_path = None
     except (OSError, TypeError) as e:
         print(f"Warning: Failed to save configuration: {e}")
+    finally:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                os.remove(tmp_path)
 
 
 # ==============================================================================
@@ -193,13 +283,21 @@ def _collect_files(
         List[Path]: List of matching file paths.
     """
     matching_files = []
-    for file_path in source_path.rglob("*"):
-        if file_path.is_file() and not any(
-            part.startswith(".") for part in file_path.parts
-        ):
+    for root, dirs, files in os.walk(source_path):
+        root_path = Path(root)
+        dirs[:] = sorted(
+            dirname
+            for dirname in dirs
+            if not dirname.startswith(".")
+            and not _matches_filter(root_path / dirname, filters)
+        )
+        for filename in sorted(files):
+            file_path = root_path / filename
+            rel_parts = file_path.relative_to(source_path).parts
+            if any(part.startswith(".") for part in rel_parts):
+                continue
             if _matches_filter(file_path, filters):
                 continue
-
             if file_path.suffix.lower() in extensions:
                 matching_files.append(file_path)
     return matching_files
@@ -257,8 +355,8 @@ def _resolve_split_path(output_dir: str, original_path_str: str) -> Path | None:
             print(f"Skipping absolute path: {original_path_str}")
             return None
 
-        full_path = os.path.abspath(os.path.join(output_dir, rel_path_str))
-        base_path = os.path.abspath(output_dir)
+        base_path = os.path.realpath(output_dir)
+        full_path = os.path.realpath(os.path.join(base_path, rel_path_str))
 
         if os.path.commonpath([base_path, full_path]) != base_path:
             print(f"Skipping unsafe path: {original_path_str}")
@@ -326,7 +424,7 @@ def _skip_error_section(lines: list[str], current_line: int) -> int:
 
 
 def read_file_content(file_path: Path) -> str:
-    """Attempts to read file content using multiple encodings.
+    """Attempts to read file content using BOM detection and encodings.
 
     Args:
         file_path: Path object pointing to the file to read.
@@ -337,7 +435,15 @@ def read_file_content(file_path: Path) -> str:
     Raises:
         UnicodeDecodeError: If file cannot be decoded with supported encodings.
     """
-    for encoding in FILE_ENCODINGS:
+    bom_encoding = None
+    with contextlib.suppress(OSError), file_path.open("rb") as raw_file:
+        bom_encoding = _detect_bom_encoding(raw_file.read(4))
+
+    encodings = list(FILE_ENCODINGS)
+    if bom_encoding and bom_encoding not in encodings:
+        encodings.insert(0, bom_encoding)
+
+    for encoding in encodings:
         try:
             with file_path.open("r", encoding=encoding, newline="") as f:
                 content = f.read()
@@ -355,6 +461,148 @@ def read_file_content(file_path: Path) -> str:
 # Core Logic Functions
 
 
+@dataclass
+class _BundleEntry:
+    path: Path
+    display_path: str
+
+
+@dataclass
+class _PreparedEntry:
+    entry: _BundleEntry
+    content: str | None
+    size_str: str | None
+    lines: int
+    error: Exception | None
+
+
+def _prepare_entries(
+    entries: list[_BundleEntry],
+) -> tuple[list[_PreparedEntry], int, int]:
+    """Reads entries and computes index statistics."""
+    prepared = []
+    max_size_len = 0
+    max_lines_len = 0
+    for entry in entries:
+        try:
+            content = read_file_content(entry.path)
+            size_kb = len(content.encode("utf-8")) / 1024
+            lines = content.count("\n") + 1
+            size_str = f"{size_kb:.1f}"
+            prepared.append(_PreparedEntry(entry, content, size_str, lines, None))
+            max_size_len = max(max_size_len, len(size_str))
+            max_lines_len = max(max_lines_len, len(str(lines)))
+        except (OSError, UnicodeError) as e:
+            prepared.append(_PreparedEntry(entry, None, None, 0, e))
+    return prepared, max_size_len, max_lines_len
+
+
+def _write_bundle(
+    output_path: Path,
+    prepared_entries: list[_PreparedEntry],
+    max_size_len: int,
+    max_lines_len: int,
+    progress_callback: Callable | None = None,
+) -> int:
+    """Writes the bundle atomically and returns the estimated token count."""
+    total_files = len(prepared_entries)
+    bundle_suffix = output_path.suffix.lower()
+    bundle_comment_char = COMMENT_SYNTAX.get(bundle_suffix, "#")
+    is_css_bundle = bundle_suffix == ".css"
+    max_path_len = max(
+        (len(prepared.entry.display_path) for prepared in prepared_entries),
+        default=0,
+    )
+    total_chars = 0
+    tmp_path: str | None = None
+
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=output_path.parent,
+            prefix=f".{output_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as outfile:
+            tmp_path = outfile.name
+
+            def write_index_line(text: str) -> None:
+                nonlocal total_chars
+                if is_css_bundle:
+                    line = f"{bundle_comment_char} {text} */\n"
+                else:
+                    line = f"{bundle_comment_char} {text}\n"
+                outfile.write(line)
+                total_chars += len(line)
+
+            write_index_line(START_FILE_INDEX)
+            write_index_line(f"Total Files: {total_files}")
+            write_index_line("")
+            for prepared in prepared_entries:
+                display_path = prepared.entry.display_path
+                if prepared.content is not None:
+                    write_index_line(
+                        f"{display_path.ljust(max_path_len)} | SIZE: {prepared.size_str:>{max_size_len}}kb | LINES: {prepared.lines:>{max_lines_len}}"
+                    )
+                else:
+                    write_index_line(
+                        f"{display_path.ljust(max_path_len)} [Error reading file]"
+                    )
+            write_index_line(END_FILE_INDEX)
+            outfile.write("\n")
+            total_chars += 1
+
+            for index, prepared in enumerate(prepared_entries, 1):
+                file_path = prepared.entry.path
+                display_path = prepared.entry.display_path
+                suffix = file_path.suffix.lower()
+                markers = _get_markers(suffix, display_path)
+
+                try:
+                    s = f"{markers['start']}\n"
+                    outfile.write(s)
+                    total_chars += len(s)
+
+                    content = prepared.content
+                    error = prepared.error
+                    if error:
+                        raise error
+                    content = _escape_content(content or "")
+                    outfile.write(content)
+                    total_chars += len(content)
+                    if content and not content.endswith(("\n", "\r")):
+                        outfile.write("\n")
+                        total_chars += 1
+
+                    s = f"{markers['end']}\n\n"
+                    outfile.write(s)
+                    total_chars += len(s)
+
+                except (OSError, UnicodeError) as e:
+                    error_msg = (
+                        "Cannot read file (binary or unsupported encoding)"
+                        if isinstance(e, UnicodeDecodeError)
+                        else str(e)
+                    ).replace("\r", " ").replace("\n", " ")
+                    s = f"{markers['err_start']}\n{markers['err_msg_prefix']} {error_msg}{markers['err_msg_suffix']}\n{markers['err_end']}\n\n"
+                    outfile.write(s)
+                    total_chars += len(s)
+
+                if progress_callback:
+                    progress_callback(index, total_files)
+
+        os.replace(tmp_path, output_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                os.remove(tmp_path)
+
+    return total_chars // 4
+
+
 def merge_source_files(
     source_files: list[str],
     output_file: str,
@@ -367,38 +615,34 @@ def merge_source_files(
     Args:
         source_files: List of file paths to combine.
         output_file: Path to the output combined file.
-        extensions: List of file extensions to include.
+        extensions: Allowed extensions. ``None`` accepts all extensions;
+            an empty list matches no files.
         filters: List of filter rules to exclude files/directories.
         progress_callback: Optional callback for progress updates (current, total).
 
     Returns:
         int: Estimated number of tokens for the bundled content.
     """
-    if extensions is None:
-        extensions = []  # Empty list means accept all extensions
-
     output_path = Path(output_file)
+    output_real = output_path.resolve()
 
-    # Filter files by extension and filters
-    valid_files = []
+    valid_files: list[Path] = []
     filtered_files = []
     wrong_extension_files = []
 
     for file_path_str in source_files:
-        file_path = Path(file_path_str.strip())
+        if not file_path_str.strip():
+            continue
+        file_path = Path(os.path.abspath(file_path_str.strip()))
         if not file_path.is_file():
             continue
+        if file_path.resolve() == output_real:
+            continue
 
-        # Check extension (only if extensions are specified and not empty)
-        if (
-            extensions is not None
-            and extensions
-            and file_path.suffix.lower() not in extensions
-        ):
+        if extensions is not None and file_path.suffix.lower() not in extensions:
             wrong_extension_files.append(str(file_path))
             continue
 
-        # Check filters (only if filters are specified and not empty)
         if filters is not None and filters and _matches_filter(file_path, filters):
             filtered_files.append(str(file_path))
             continue
@@ -408,13 +652,12 @@ def merge_source_files(
     total_files = len(valid_files)
     if total_files == 0:
         error_msg = "No valid files to merge."
-        # Only show extension/filter errors if we're actually checking them
-        if extensions is not None and extensions and wrong_extension_files:
+        if extensions is not None and wrong_extension_files:
             error_msg += "\n\nFiles with unsupported extensions: " + ", ".join(
                 wrong_extension_files
             )
             error_msg += "\n\nTo include these files, go to Options and enable the corresponding file extensions."
-        if filters is not None and filters and filtered_files:
+        if filters is not None and filtered_files:
             error_msg += "\n\nFiles filtered out: " + ", ".join(filtered_files)
             error_msg += (
                 "\n\nTo include these files, go to Options and adjust the filter rules."
@@ -423,124 +666,15 @@ def merge_source_files(
             error_msg = "No files selected."
         raise ValueError(error_msg)
 
-    # Pre-read files to generate index statistics and cache content
-    content_cache = {}
-    max_size_len = 0
-    max_lines_len = 0
-
-    for file_path in valid_files:
-        try:
-            content = read_file_content(file_path)
-            size_kb = len(content.encode("utf-8")) / 1024
-            lines = content.count("\n") + 1
-            size_str = f"{size_kb:.1f}"
-            content_cache[file_path] = (content, size_str, lines, None)
-            max_size_len = max(max_size_len, len(size_str))
-            max_lines_len = max(max_lines_len, len(str(lines)))
-        except (OSError, UnicodeError) as e:
-            content_cache[file_path] = (None, None, 0, e)
-
-    # Determine bundle comment syntax
-    bundle_suffix = output_path.suffix.lower()
-    bundle_comment_char = COMMENT_SYNTAX.get(bundle_suffix, "#")
-    is_css_bundle = bundle_suffix == ".css"
-    total_chars = 0
-
-    with output_path.open("w", encoding="utf-8", newline="") as outfile:
-        if total_files > 0:
-            # Write File Index
-            def write_index_line(text: str):
-                """Writes a line to the index section with appropriate comments."""
-                nonlocal total_chars
-                line = ""
-                if is_css_bundle:
-                    line = f"{bundle_comment_char} {text} */\n"
-                else:
-                    line = f"{bundle_comment_char} {text}\n"
-                outfile.write(line)
-                total_chars += len(line)
-
-            write_index_line(START_FILE_INDEX)
-            write_index_line(f"Total Files: {total_files}")
-            write_index_line("")
-
-            # Calculate max path length for alignment
-            # In Source Files Mode (extensions is empty list), use relative paths
-            if extensions == []:
-                # Source Files Mode: calculate relative paths from common base
-                # Find common base path of all selected files
-                if valid_files:
-                    common_path = os.path.commonpath([str(fp) for fp in valid_files])
-                    display_paths = []
-                    for fp in valid_files:
-                        # Calculate relative path from common base
-                        rel_path = os.path.relpath(str(fp), common_path)
-                        display_paths.append(rel_path)
-                else:
-                    display_paths = []
-            else:
-                # Directory Mode: use full paths
-                display_paths = [str(fp) for fp in valid_files]
-
-            max_path_len = max((len(path) for path in display_paths), default=0)
-
-            for file_path, display_path in zip(valid_files, display_paths):
-                content, size_str, lines, error = content_cache[file_path]
-                if content is not None:
-                    write_index_line(
-                        f"{display_path.ljust(max_path_len)} | SIZE: {size_str:>{max_size_len}}kb | LINES: {lines:>{max_lines_len}}"
-                    )
-                else:
-                    write_index_line(
-                        f"{display_path.ljust(max_path_len)} [Error reading file]"
-                    )
-            write_index_line(END_FILE_INDEX)
-            outfile.write("\n")
-            total_chars += 1
-
-        for index, (file_path, display_path) in enumerate(
-            zip(valid_files, display_paths), 1
-        ):
-            # Initialize variables
-            suffix = file_path.suffix.lower()
-            markers = _get_markers(suffix, display_path)  # Use display_path for markers
-
-            try:
-                # Write Start
-                s = f"{markers['start']}\n"
-                outfile.write(s)
-                total_chars += len(s)
-
-                # Write Content (from cache)
-                content, _, _, error = content_cache[file_path]
-                if error:
-                    raise error
-
-                outfile.write(content)
-                total_chars += len(content)
-                if content and not content.endswith(("\n", "\r")):
-                    outfile.write("\n")
-                    total_chars += 1
-
-                # Write End
-                s = f"{markers['end']}\n\n"
-                outfile.write(s)
-                total_chars += len(s)
-
-            except (OSError, UnicodeError) as e:
-                error_msg = (
-                    "Cannot read file (binary or unsupported encoding)"
-                    if isinstance(e, UnicodeDecodeError)
-                    else str(e)
-                )
-                s = f"{markers['err_start']}\n{markers['err_msg_prefix']} {error_msg}{markers['err_msg_suffix']}\n{markers['err_end']}\n\n"
-                outfile.write(s)
-                total_chars += len(s)
-
-            if progress_callback:
-                progress_callback(index, total_files)
-
-    return total_chars // 4
+    display_paths = _relative_display_paths(valid_files)
+    entries = [
+        _BundleEntry(file_path, display_path)
+        for file_path, display_path in zip(valid_files, display_paths)
+    ]
+    prepared, max_size_len, max_lines_len = _prepare_entries(entries)
+    return _write_bundle(
+        output_path, prepared, max_size_len, max_lines_len, progress_callback
+    )
 
 
 def merge_source_folder(
@@ -555,7 +689,8 @@ def merge_source_folder(
     Args:
         source_dir: Directory to scan for source files.
         output_file: Path to the output combined file.
-        extensions: List of file extensions to include.
+        extensions: Allowed extensions. ``None`` uses ``DEFAULT_EXTENSIONS``;
+            an empty list matches no files.
         filters: List of filter rules to exclude files/directories.
         progress_callback: Optional callback for progress updates (current, total).
 
@@ -566,18 +701,25 @@ def merge_source_folder(
         extensions = DEFAULT_EXTENSIONS
 
     source_path = Path(source_dir).resolve()
+    if not source_path.exists():
+        raise ValueError(f"Source directory does not exist: {source_dir}")
+    if not source_path.is_dir():
+        raise ValueError(f"Source must be a directory: {source_dir}")
+
     output_path = Path(output_file)
+    output_real = output_path.resolve()
 
-    # Collect matching files
-    matching_files = _collect_files(source_path, extensions, filters)
+    matching_files = [
+        file_path
+        for file_path in _collect_files(source_path, extensions, filters)
+        if file_path.resolve() != output_real
+    ]
 
-    # Pre-calculate display paths and sort by path
-    file_entries = []
+    file_entries: list[_BundleEntry] = []
     source_parent = source_path.parent
 
     for file_path in matching_files:
         if source_parent == source_path:
-            # Handle root source_dir
             rel_path = file_path.relative_to(source_path)
             rel_path_display = (
                 f"./{source_path.name}/{rel_path}"
@@ -588,111 +730,17 @@ def merge_source_folder(
             rel_path = file_path.relative_to(source_parent)
             rel_path_display = f"./{rel_path}"
 
-        # Use POSIX paths
-        posix_rel_path = PurePosixPath(rel_path_display)
-        rel_path_display = str(posix_rel_path)
-        file_entries.append((file_path, rel_path_display))
+        display_path = Path(rel_path_display).as_posix()
+        file_entries.append(_BundleEntry(file_path, display_path))
 
-    file_entries.sort(key=lambda x: x[1])
-    total_files = len(file_entries)
+    file_entries.sort(key=lambda entry: entry.display_path)
+    if not file_entries:
+        raise ValueError("No valid files to merge.")
 
-    # Calculate max path length for alignment
-    max_path_len = max((len(dp) for _, dp in file_entries), default=0)
-
-    # Pre-read files to generate index statistics and cache content
-    content_cache = {}
-    max_size_len = 0
-    max_lines_len = 0
-    for file_path, _ in file_entries:
-        try:
-            content = read_file_content(file_path)
-            size_kb = len(content.encode("utf-8")) / 1024
-            lines = content.count("\n") + 1
-            size_str = f"{size_kb:.1f}"
-            content_cache[file_path] = (content, size_str, lines, None)
-            max_size_len = max(max_size_len, len(size_str))
-            max_lines_len = max(max_lines_len, len(str(lines)))
-        except (OSError, UnicodeError) as e:
-            content_cache[file_path] = (None, None, 0, e)
-
-    # Determine bundle comment syntax
-    bundle_suffix = output_path.suffix.lower()
-    bundle_comment_char = COMMENT_SYNTAX.get(bundle_suffix, "#")
-    is_css_bundle = bundle_suffix == ".css"
-    total_chars = 0
-
-    with output_path.open("w", encoding="utf-8", newline="") as outfile:
-        if total_files > 0:
-            # Write File Index
-            def write_index_line(text: str):
-                """Writes a line to the index section with appropriate comments."""
-                nonlocal total_chars
-                line = ""
-                if is_css_bundle:
-                    line = f"{bundle_comment_char} {text} */\n"
-                else:
-                    line = f"{bundle_comment_char} {text}\n"
-                outfile.write(line)
-                total_chars += len(line)
-
-            write_index_line(START_FILE_INDEX)
-            write_index_line(f"Total Files: {total_files}")
-            write_index_line("")
-            for file_path, display_path in file_entries:
-                content, size_str, lines, error = content_cache[file_path]
-                if content is not None:
-                    write_index_line(
-                        f"{display_path.ljust(max_path_len)} | SIZE: {size_str:>{max_size_len}}kb | LINES: {lines:>{max_lines_len}}"
-                    )
-                else:
-                    write_index_line(
-                        f"{display_path.ljust(max_path_len)} [Error reading file]"
-                    )
-            write_index_line(END_FILE_INDEX)
-            outfile.write("\n")
-            total_chars += 1
-
-        for index, (file_path, rel_path_display) in enumerate(file_entries, 1):
-            # Initialize variables
-            suffix = file_path.suffix.lower()
-            markers = _get_markers(suffix, rel_path_display)
-
-            try:
-                # Write Start
-                s = f"{markers['start']}\n"
-                outfile.write(s)
-                total_chars += len(s)
-
-                # Write Content (from cache)
-                content, _, _, error = content_cache[file_path]
-                if error:
-                    raise error
-
-                outfile.write(content)
-                total_chars += len(content)
-                if content and not content.endswith(("\n", "\r")):
-                    outfile.write("\n")
-                    total_chars += 1
-
-                # Write End
-                s = f"{markers['end']}\n\n"
-                outfile.write(s)
-                total_chars += len(s)
-
-            except (OSError, UnicodeError) as e:
-                error_msg = (
-                    "Cannot read file (binary or unsupported encoding)"
-                    if isinstance(e, UnicodeDecodeError)
-                    else str(e)
-                )
-                s = f"{markers['err_start']}\n{markers['err_msg_prefix']} {error_msg}{markers['err_msg_suffix']}\n{markers['err_end']}\n\n"
-                outfile.write(s)
-                total_chars += len(s)
-
-            if progress_callback:
-                progress_callback(index, total_files)
-
-    return total_chars // 4
+    prepared, max_size_len, max_lines_len = _prepare_entries(file_entries)
+    return _write_bundle(
+        output_path, prepared, max_size_len, max_lines_len, progress_callback
+    )
 
 
 def split_source_code(
@@ -787,7 +835,7 @@ def split_source_code(
 
         # Write content
         if current_file:
-            current_file.write(line)
+            current_file.write(line.removeprefix(CONTENT_ESCAPE_PREFIX))
 
         current_line += 1
 
@@ -802,6 +850,7 @@ def apply_patch(
     patch_file: str,
     target_dir: str,
     progress_callback: Callable | None = None,
+    strip: int = 0,
 ) -> None:
     """Applies a patch file to the target directory using the system 'patch' command.
 
@@ -809,15 +858,31 @@ def apply_patch(
         patch_file: Path to the patch file.
         target_dir: Directory to apply the patch in.
         progress_callback: Optional callback for progress updates.
+        strip: Number of leading path components to strip (-p<strip>).
 
     Raises:
         FileNotFoundError: If 'patch' command is missing.
         RuntimeError: If patch application fails.
     """
-    if not shutil.which("patch"):
-        raise FileNotFoundError("The 'patch' command is not found in system PATH.")
+    if strip < 0:
+        raise ValueError("strip must be non-negative")
 
-    cmd = ["patch", "--batch", "--forward", "-p0", "-d", target_dir, "-i", patch_file]
+    if not shutil.which("patch"):
+        raise FileNotFoundError(
+            "The 'patch' command is not found in system PATH. "
+            "Install patch or use Git Bash on Windows."
+        )
+
+    cmd = [
+        "patch",
+        "--batch",
+        "--forward",
+        f"-p{strip}",
+        "-d",
+        target_dir,
+        "-i",
+        patch_file,
+    ]
 
     try:
         subprocess.run(cmd, capture_output=True, text=True, check=True)
@@ -1238,69 +1303,6 @@ class GMessageBox:
             rich_text=rich_text,
         )
 
-    @staticmethod
-    def askpassword(title: str, message: str) -> str | None:
-        """Show password input dialog with secure entry field."""
-        dialog = tk.Toplevel()
-        root = dialog.master
-        dialog.title(title)
-        if root:
-            dialog.transient(cast(tk.Wm, root))
-        dialog.grab_set()
-        dialog.resizable(False, False)
-
-        # Use consistent font styling
-        _, _, font_style = get_font_style()
-
-        main_frame = ttk.Frame(dialog, padding=20)
-        main_frame.pack(fill=tk.BOTH, expand=True)
-
-        # Message label
-        ttk.Label(main_frame, text=message, font=font_style, wraplength=300).pack(
-            fill=tk.X, pady=(0, 10)
-        )
-
-        # Password entry field
-        password_var = tk.StringVar()
-        entry = ttk.Entry(main_frame, show="*", textvariable=password_var, width=30)
-        entry.pack(fill=tk.X, pady=(0, 20))
-        entry.focus_set()
-
-        # Button frame
-        btn_frame = ttk.Frame(main_frame)
-        btn_frame.pack(fill=tk.X)
-        container = ttk.Frame(btn_frame)
-        container.pack(anchor=tk.CENTER)
-
-        result = None
-
-        def on_ok():
-            nonlocal result
-            result = password_var.get()
-            dialog.destroy()
-
-        def on_cancel():
-            dialog.destroy()
-
-        # OK and Cancel buttons
-        create_styled_button(container, "OK", on_ok, width=10).pack(
-            side=tk.LEFT, padx=5
-        )
-        create_styled_button(container, "Cancel", on_cancel, width=10).pack(
-            side=tk.LEFT, padx=5
-        )
-
-        # Keyboard shortcuts
-        dialog.bind("<Return>", lambda e: on_ok())
-        dialog.bind("<Escape>", lambda e: on_cancel())
-
-        # Center dialog on parent window
-        center_dialog(root, dialog)
-
-        dialog.wait_window()
-        return result
-
-
 def select_directory(title: str = "Select Directory") -> str:
     """Opens a directory selection dialog.
 
@@ -1442,31 +1444,6 @@ def update_progress(
         root.update_idletasks()
 
 
-def toggle_checkbox(
-    event: tk.Event,
-    tree: ttk.Treeview,
-    extension_vars: dict,
-) -> None:
-    """Toggle the checkbox state for the selected extension.
-
-    Args:
-        event: Mouse click event.
-        tree: Treeview widget containing extensions.
-        extension_vars: Dictionary of extension BooleanVars.
-    """
-    item_id = tree.identify_row(event.y)
-    if not item_id:
-        return
-
-    ext = tree.item(item_id, "values")[0]
-    current_val = extension_vars[ext].get()
-    new_val = not current_val
-    extension_vars[ext].set(new_val)
-
-    char = get_checkbox_char(new_val)
-    tree.item(item_id, text=f" {char} {ext}")
-
-
 def update_history(
     src: str,
     dst: str,
@@ -1523,8 +1500,12 @@ def update_history(
 # Execution Modes
 
 
-def run_cli() -> None:
-    """Parses command-line arguments and executes the requested operation."""
+def run_cli() -> int:
+    """Parses command-line arguments and executes the requested operation.
+
+    Returns:
+        int: Process exit status (0 on success, 1 on failure).
+    """
     parser = argparse.ArgumentParser(description="Source Code Bundler")
 
     group = parser.add_mutually_exclusive_group(required=True)
@@ -1558,41 +1539,84 @@ def run_cli() -> None:
     )
 
     parser.add_argument(
+        "--source-files",
+        action="store_true",
+        help="Interpret the --merge source as semicolon-separated file paths",
+    )
+
+    parser.add_argument(
         "--overwrite",
         action="store_true",
-        help="Overwrite existing files in split mode",
+        help="Overwrite existing output file (merge and split modes)",
+    )
+
+    parser.add_argument(
+        "--strip",
+        type=int,
+        default=0,
+        help="Strip leading path components when applying a patch (default: 0)",
     )
 
     args = parser.parse_args()
 
     if args.merge:
         source, output = args.merge
+        output_path = Path(output)
+        if output_path.exists() and not args.overwrite:
+            print(
+                f"Error: Output file already exists: {output}. "
+                "Use --overwrite to replace it."
+            )
+            return 1
         print(f"Merging files from '{source}' to '{output}'...")
         try:
-            tokens = merge_source_folder(source, output, extensions=args.extensions)
+            if args.source_files:
+                tokens = merge_source_files(
+                    source.split(";"), output, extensions=None, filters=None
+                )
+            else:
+                tokens = merge_source_folder(source, output, extensions=args.extensions)
             print(f"Merge completed successfully. Estimated tokens: {tokens}")
+            return 0
         except Exception as e:  # noqa: BLE001
             print(f"Error during merge: {e}")
+            return 1
     elif args.split:
         source, output = args.split
         print(f"Splitting files from '{source}' to '{output}'...")
         try:
             split_source_code(source, output, overwrite=args.overwrite)
             print("Split completed successfully.")
+            return 0
         except Exception as e:  # noqa: BLE001
             print(f"Error during split: {e}")
+            return 1
     elif args.patch:
         patch_file, target_dir = args.patch
         print(f"Applying patch '{patch_file}' to '{target_dir}'...")
         try:
-            apply_patch(patch_file, target_dir)
+            apply_patch(patch_file, target_dir, strip=args.strip)
             print("Patch applied successfully.")
+            return 0
         except Exception as e:  # noqa: BLE001
             print(f"Error during patch: {e}")
+            return 1
+    return 1
 
 
-def run_gui() -> None:
-    """Initializes and runs the graphical user interface."""
+def run_gui() -> int:
+    """Initializes and runs the graphical user interface.
+
+    Returns:
+        int: Process exit status (0 on normal exit, 1 if Tkinter is unavailable).
+    """
+    if tk is None or ttk is None or filedialog is None:
+        print(
+            "Tkinter is required for GUI mode. Install Tkinter or use the CLI.",
+            file=sys.stderr,
+        )
+        return 1
+
     root = tk.Tk()
     root.title("Source Code Bundler")
 
@@ -1782,21 +1806,41 @@ def run_gui() -> None:
         scrollbar.grid(row=0, column=1, sticky=tk.NS)
         filter_tree.config(yscrollcommand=scrollbar.set)
 
+        def refresh_filter_tree(selected_index: int | None = None) -> None:
+            """Rebuilds the filter tree from the local filter rules."""
+            for item in filter_tree.get_children():
+                filter_tree.delete(item)
+            for f in local_filter_rules:
+                char = get_checkbox_char(f.get("active", True))
+                filter_tree.insert("", "end", values=(char, f["rule"]))
+            if selected_index is not None:
+                children = filter_tree.get_children()
+                if 0 <= selected_index < len(children):
+                    filter_tree.selection_set(children[selected_index])
+
+        def selected_filter_index() -> int | None:
+            selected = filter_tree.selection()
+            if not selected:
+                return None
+            return filter_tree.index(selected[0])
+
         def toggle_filter(event):
             """Toggles the active state of a filter rule on click in local state."""
             item_id = filter_tree.identify_row(event.y)
             if not item_id:
                 return
-            vals = filter_tree.item(item_id, "values")
-            is_checked = vals[0] == GUI_CHECKED_CHAR
-            new_char = get_checkbox_char(not is_checked)
-            filter_tree.item(item_id, values=(new_char, vals[1]))
-
-            # Update local filter rules
-            for f in local_filter_rules:
-                if f["rule"] == vals[1]:
-                    f["active"] = not is_checked
-                    break
+            index = filter_tree.index(item_id)
+            if not 0 <= index < len(local_filter_rules):
+                return
+            new_state = not local_filter_rules[index].get("active", True)
+            local_filter_rules[index]["active"] = new_state
+            filter_tree.item(
+                item_id,
+                values=(
+                    get_checkbox_char(new_state),
+                    local_filter_rules[index]["rule"],
+                ),
+            )
 
         filter_tree.bind("<Button-1>", toggle_filter)
 
@@ -1805,38 +1849,55 @@ def run_gui() -> None:
             rule = _create_rule_input_dialog(
                 dialog, "Insert Filter", "Enter filter rule (e.g., node_modules):"
             )
-            if rule:
-                filter_tree.insert("", "end", values=(get_checkbox_char(True), rule))
-                local_filter_rules.append({"rule": rule, "active": True})
+            if not rule:
+                return
+            normalized = rule.strip()
+            if any(
+                f["rule"].lower() == normalized.lower() for f in local_filter_rules
+            ):
+                GMessageBox.showwarning(
+                    "Duplicate Filter",
+                    f"Filter rule already exists:\n{normalized}",
+                    parent=dialog,
+                )
+                return
+            local_filter_rules.append({"rule": normalized, "active": True})
+            local_filter_rules.sort(key=lambda x: x.get("rule", "").lower())
+            refresh_filter_tree()
 
         def edit_filter():
             """Opens dialog to edit the selected filter rule."""
-            selected = filter_tree.selection()
-            if not selected:
+            index = selected_filter_index()
+            if index is None:
                 return
-            item = filter_tree.item(selected[0])
+            old_rule = local_filter_rules[index]["rule"]
             new_rule = _create_rule_input_dialog(
-                dialog, "Edit Filter", "Edit filter rule:", item["values"][1]
+                dialog, "Edit Filter", "Edit filter rule:", old_rule
             )
-            if new_rule:
-                filter_tree.item(selected[0], values=(item["values"][0], new_rule))
-                # Update local filter rules
-                for f in local_filter_rules:
-                    if f["rule"] == item["values"][1]:
-                        f["rule"] = new_rule
-                        break
+            if not new_rule:
+                return
+            normalized = new_rule.strip()
+            if any(
+                i != index and f["rule"].lower() == normalized.lower()
+                for i, f in enumerate(local_filter_rules)
+            ):
+                GMessageBox.showwarning(
+                    "Duplicate Filter",
+                    f"Filter rule already exists:\n{normalized}",
+                    parent=dialog,
+                )
+                return
+            local_filter_rules[index]["rule"] = normalized
+            local_filter_rules.sort(key=lambda x: x.get("rule", "").lower())
+            refresh_filter_tree()
 
         def remove_filter():
             """Removes the selected filter rule."""
-            selected = filter_tree.selection()
-            if selected:
-                item = filter_tree.item(selected[0])
-                rule = item["values"][1]
-                filter_tree.delete(selected[0])
-                # Remove from local filter rules
-                local_filter_rules[:] = [
-                    f for f in local_filter_rules if f["rule"] != rule
-                ]
+            index = selected_filter_index()
+            if index is None:
+                return
+            del local_filter_rules[index]
+            refresh_filter_tree()
 
         context_menu = tk.Menu(filter_tree, tearoff=0)
         context_menu.add_command(label="Insert", command=insert_filter)
@@ -1858,10 +1919,9 @@ def run_gui() -> None:
         filter_tree.bind("<Button-3>", show_context_menu)
         filter_tree.bind("<Escape>", lambda e: context_menu.unpost())
 
+        local_filter_rules[:] = _dedupe_filter_rules(local_filter_rules)
         local_filter_rules.sort(key=lambda x: x.get("rule", "").lower())
-        for f in local_filter_rules:
-            char = get_checkbox_char(f.get("active", True))
-            filter_tree.insert("", "end", values=(char, f["rule"]))
+        refresh_filter_tree()
 
         def open_project_file():
             """Opens a JSON project file and loads its settings."""
@@ -1870,75 +1930,93 @@ def run_gui() -> None:
                 title="Open Project File",
                 filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
             )
-            if filename:
-                try:
-                    with open(filename, "r", encoding="utf-8") as f:
-                        project_config = json.load(f)
+            if not filename:
+                return
+            try:
+                with open(filename, "r", encoding="utf-8") as f:
+                    project_config = json.load(f)
 
-                    # Update local extension vars
-                    if "extensions" in project_config:
-                        for ext in DEFAULT_EXTENSIONS:
-                            local_extension_vars[ext] = project_config[
-                                "extensions"
-                            ].get(ext, True)
-
-                    # Update local filter rules
-                    if "filters" in project_config:
-                        local_filter_rules.clear()
-                        local_filter_rules.extend(
-                            [f.copy() for f in project_config["filters"]]
+                if "extensions" in project_config:
+                    for ext in DEFAULT_EXTENSIONS:
+                        local_extension_vars[ext] = project_config["extensions"].get(
+                            ext, True
                         )
 
-                    # Update overwrite mode
-                    if "overwrite_mode" in project_config:
-                        overwrite_mode.set(project_config["overwrite_mode"])
-
-                    # Update histories (limit to one entry each)
-                    if (
-                        project_config.get("merge_source_history")
-                    ):
-                        source_var.set(project_config["merge_source_history"][0])
-                    if (
-                        project_config.get("merge_dest_history")
-                    ):
-                        dest_var.set(project_config["merge_dest_history"][0])
-                    if (
-                        project_config.get("split_source_history")
-                    ):
-                        source_var.set(project_config["split_source_history"][0])
-                    if (
-                        project_config.get("split_dest_history")
-                    ):
-                        dest_var.set(project_config["split_dest_history"][0])
-                    if (
-                        project_config.get("patch_source_history")
-                    ):
-                        source_var.set(project_config["patch_source_history"][0])
-                    if (
-                        project_config.get("patch_dest_history")
-                    ):
-                        dest_var.set(project_config["patch_dest_history"][0])
-
-                    # Refresh UI
-                    # Clear and repopulate extensions tree
-                    for item in tree.get_children():
-                        tree.delete(item)
-                    for ext in DEFAULT_EXTENSIONS:
-                        is_checked = local_extension_vars[ext]
-                        insert_checkbox_item(tree, ext, (ext,), is_checked)
-
-                    # Clear and repopulate filters tree
-                    for item in filter_tree.get_children():
-                        filter_tree.delete(item)
-                    local_filter_rules.sort(key=lambda x: x.get("rule", "").lower())
-                    for f in local_filter_rules:
-                        char = get_checkbox_char(f.get("active", True))
-                        filter_tree.insert("", "end", values=(char, f["rule"]))
-
-                except Exception as e:  # noqa: BLE001
-                    GMessageBox.showerror(
-                        "Error", f"Failed to open project file:\n{e}", parent=dialog
+                if "filters" in project_config:
+                    local_filter_rules.clear()
+                    local_filter_rules.extend(
+                        [f.copy() for f in project_config["filters"]]
                     )
+                    local_filter_rules[:] = _dedupe_filter_rules(local_filter_rules)
+
+                if "overwrite_mode" in project_config:
+                    overwrite_mode.set(project_config["overwrite_mode"])
+
+                if "source_files_mode" in project_config:
+                    source_files_mode.set(bool(project_config["source_files_mode"]))
+
+                history_mapping = {
+                    "merge_source_history": merge_source_history,
+                    "merge_dest_history": merge_dest_history,
+                    "split_source_history": split_source_history,
+                    "split_dest_history": split_dest_history,
+                    "patch_source_history": patch_source_history,
+                    "patch_dest_history": patch_dest_history,
+                }
+                for key, target in history_mapping.items():
+                    value = project_config.get(key)
+                    if isinstance(value, list):
+                        target[:] = [str(item) for item in value[:10]]
+
+                mode = project_config.get("operation_mode", operation_mode.get())
+                if mode not in ("merge", "split", "patch"):
+                    mode = "merge"
+                set_mode_without_swap(mode)
+
+                source_value = project_config.get("source")
+                dest_value = project_config.get("destination")
+                if not source_value:
+                    source_value = next(
+                        (
+                            hist[0]
+                            for hist in (
+                                merge_source_history,
+                                split_source_history,
+                                patch_source_history,
+                            )
+                            if hist
+                        ),
+                        "",
+                    )
+                if not dest_value:
+                    dest_value = next(
+                        (
+                            hist[0]
+                            for hist in (
+                                merge_dest_history,
+                                split_dest_history,
+                                patch_dest_history,
+                            )
+                            if hist
+                        ),
+                        "",
+                    )
+                source_var.set(source_value or "")
+                dest_var.set(dest_value or "")
+
+                for item in tree.get_children():
+                    tree.delete(item)
+                for ext in DEFAULT_EXTENSIONS:
+                    is_checked = local_extension_vars[ext]
+                    insert_checkbox_item(tree, ext, (ext,), is_checked)
+
+                local_filter_rules.sort(key=lambda x: x.get("rule", "").lower())
+                refresh_filter_tree()
+
+            except Exception as e:  # noqa: BLE001
+                GMessageBox.showerror(
+                    "Error", f"Failed to open project file:\n{e}", parent=dialog
+                )
 
         def save_project_file():
             """Saves current settings to a JSON project file."""
@@ -1948,48 +2026,40 @@ def run_gui() -> None:
                 defaultextension="json",
                 filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
             )
-            if filename:
-                # Ensure filename has .json extension
-                if not filename.lower().endswith(".json"):
-                    filename += ".json"
+            if not filename:
+                return
+            if not filename.lower().endswith(".json"):
+                filename += ".json"
 
-                try:
-                    project_config = {
-                        "extensions": {
-                            ext: local_extension_vars[ext] for ext in DEFAULT_EXTENSIONS
-                        },
-                        "filters": local_filter_rules,
-                        "overwrite_mode": overwrite_mode.get(),
-                        "merge_source_history": [source_var.get()]
-                        if source_var.get()
-                        else [],
-                        "merge_dest_history": [dest_var.get()]
-                        if dest_var.get()
-                        else [],
-                        "split_source_history": [source_var.get()]
-                        if source_var.get()
-                        else [],
-                        "split_dest_history": [dest_var.get()]
-                        if dest_var.get()
-                        else [],
-                        "patch_source_history": [source_var.get()]
-                        if source_var.get()
-                        else [],
-                        "patch_dest_history": [dest_var.get()]
-                        if dest_var.get()
-                        else [],
-                    }
+            try:
+                project_config = {
+                    "operation_mode": operation_mode.get(),
+                    "source": source_var.get(),
+                    "destination": dest_var.get(),
+                    "source_files_mode": source_files_mode.get(),
+                    "extensions": {
+                        ext: local_extension_vars[ext] for ext in DEFAULT_EXTENSIONS
+                    },
+                    "filters": [f.copy() for f in local_filter_rules],
+                    "overwrite_mode": overwrite_mode.get(),
+                    "merge_source_history": list(merge_source_history),
+                    "merge_dest_history": list(merge_dest_history),
+                    "split_source_history": list(split_source_history),
+                    "split_dest_history": list(split_dest_history),
+                    "patch_source_history": list(patch_source_history),
+                    "patch_dest_history": list(patch_dest_history),
+                }
 
-                    with open(filename, "w", encoding="utf-8") as f:
-                        json.dump(project_config, f, indent=4)
+                with open(filename, "w", encoding="utf-8") as f:
+                    json.dump(project_config, f, indent=4)
 
-                    GMessageBox.showinfo(
-                        "Success", "Project file saved successfully!", parent=dialog
-                    )
-                except Exception as e:  # noqa: BLE001
-                    GMessageBox.showerror(
-                        "Error", f"Failed to save project file:\n{e}", parent=dialog
-                    )
+                GMessageBox.showinfo(
+                    "Success", "Project file saved successfully!", parent=dialog
+                )
+            except Exception as e:  # noqa: BLE001
+                GMessageBox.showerror(
+                    "Error", f"Failed to save project file:\n{e}", parent=dialog
+                )
 
         def apply_options():
             """Saves changes to global state and closes the options dialog."""
@@ -2044,182 +2114,183 @@ def run_gui() -> None:
             )
             return
 
-        progress_var.set(0)
+        current_overwrite = overwrite_mode.get()
+        current_source_files_mode = source_files_mode.get()
+        current_filters = [f.copy() for f in filter_rules]
 
-        try:
-            if mode == "split":
-                # Validate paths for split mode
-                src_path = Path(src)
-                if not src_path.exists():
-                    GMessageBox.showerror(
-                        "Invalid Source", f"Source path does not exist:\n{src}"
-                    )
-                    return
-                if not src_path.is_file():
-                    GMessageBox.showerror(
-                        "Invalid Source", "Source must be a file in split mode."
-                    )
-                    return
+        if mode == "split":
+            src_path = Path(src)
+            if not src_path.exists():
+                GMessageBox.showerror(
+                    "Invalid Source", f"Source path does not exist:\n{src}"
+                )
+                return
+            if not src_path.is_file():
+                GMessageBox.showerror(
+                    "Invalid Source", "Source must be a file in split mode."
+                )
+                return
+        elif mode == "patch":
+            src_path = Path(src)
+            if not src_path.exists():
+                GMessageBox.showerror(
+                    "Invalid Source", f"Source path does not exist:\n{src}"
+                )
+                return
+            if not src_path.is_file():
+                GMessageBox.showerror(
+                    "Invalid Source", "Source must be a patch file."
+                )
+                return
+        else:
+            if current_source_files_mode:
+                source_files = src.split(";")
+                invalid_files = []
+                for file_path in source_files:
+                    if not file_path.strip():
+                        continue
+                    path = Path(file_path.strip())
+                    if not path.is_file():
+                        invalid_files.append(file_path.strip())
 
-                split_source_code(
-                    src,
-                    dst,
-                    overwrite=overwrite_mode.get(),
-                    filters=filter_rules,
-                    progress_callback=lambda c, t: update_progress(
-                        c, t, progress_var, root
-                    ),
-                )
-                update_history(
-                    src,
-                    dst,
-                    operation_mode,
-                    source_entry,
-                    destination_entry,
-                    merge_source_history,
-                    merge_dest_history,
-                    split_source_history,
-                    split_dest_history,
-                    patch_source_history,
-                    patch_dest_history,
-                )
-                GMessageBox.showinfo(
-                    "Operation Complete", f"Successfully split source code into:\n{dst}"
-                )
-            elif mode == "patch":
-                # Validate paths for patch mode
-                src_path = Path(src)
-                if not src_path.exists():
+                if invalid_files:
                     GMessageBox.showerror(
-                        "Invalid Source", f"Source path does not exist:\n{src}"
+                        "Invalid Source",
+                        "The following files do not exist:\n"
+                        + "\n".join(invalid_files),
                     )
                     return
-                if not src_path.is_file():
-                    GMessageBox.showerror(
-                        "Invalid Source", "Source must be a patch file."
-                    )
-                    return
-
-                apply_patch(
-                    src,
-                    dst,
-                    progress_callback=lambda c, t: update_progress(
-                        c, t, progress_var, root
-                    ),
-                )
-                update_history(
-                    src,
-                    dst,
-                    operation_mode,
-                    source_entry,
-                    destination_entry,
-                    merge_source_history,
-                    merge_dest_history,
-                    split_source_history,
-                    split_dest_history,
-                    patch_source_history,
-                    patch_dest_history,
-                )
-                GMessageBox.showinfo(
-                    "Operation Complete", "Patch applied successfully."
-                )
             else:
-                # Handle both directory and multiple file sources for merge mode
-                if source_files_mode.get():
-                    # Source Files Mode - validate multiple files
-                    source_files = src.split(";")
-                    invalid_files = []
-                    for file_path in source_files:
-                        if not file_path.strip():
-                            continue
-                        path = Path(file_path.strip())
-                        if not path.is_file():
-                            invalid_files.append(file_path.strip())
-
-                    if invalid_files:
-                        GMessageBox.showerror(
-                            "Invalid Source",
-                            "The following files do not exist:\n"
-                            + "\n".join(invalid_files),
-                        )
-                        return
-                else:
-                    # Directory Mode - validate directory
-                    src_path = Path(src)
-                    if not src_path.exists():
-                        GMessageBox.showerror(
-                            "Invalid Source", f"Source path does not exist:\n{src}"
-                        )
-                        return
-                    if not src_path.is_dir():
-                        GMessageBox.showerror(
-                            "Invalid Source",
-                            "Source must be a directory in merge mode.",
-                        )
-                        return
-
-                dst_path = Path(dst)
-                if dst_path.exists() and not GMessageBox.askyesno(
-                    "Confirm Overwrite",
-                    f"The file '{dst_path.name}' already exists.\n\nDo you want to overwrite it?",
-                    root,
-                    "warning",
-                ):
+                src_path = Path(src)
+                if not src_path.exists():
+                    GMessageBox.showerror(
+                        "Invalid Source", f"Source path does not exist:\n{src}"
+                    )
+                    return
+                if not src_path.is_dir():
+                    GMessageBox.showerror(
+                        "Invalid Source",
+                        "Source must be a directory in merge mode.",
+                    )
                     return
 
-                active_extensions = [
-                    ext for ext, var in extension_vars.items() if var.get()
-                ]
+            dst_path = Path(dst)
+            if dst_path.exists() and not GMessageBox.askyesno(
+                "Confirm Overwrite",
+                f"The file '{dst_path.name}' already exists.\n\nDo you want to overwrite it?",
+                root,
+                "warning",
+            ):
+                return
 
-                if source_files_mode.get():
-                    # Use merge_source_files for multiple files
-                    # In Source Files Mode, ignore extension and filter restrictions
-                    source_files = src.split(";")
-                    tokens = merge_source_files(
-                        source_files,
+        active_extensions = (
+            [ext for ext, var in extension_vars.items() if var.get()]
+            if mode == "merge" and not current_source_files_mode
+            else []
+        )
+
+        progress_var.set(0)
+        execute_button.config(state="disabled")
+        progress_queue: Queue = Queue()
+
+        def progress_callback(current: int, total: int) -> None:
+            progress_queue.put(("progress", current, total))
+
+        def worker() -> None:
+            try:
+                result = None
+                if mode == "split":
+                    split_source_code(
+                        src,
                         dst,
-                        extensions=None,  # Ignore extension restrictions
-                        filters=None,  # Ignore filter rules
-                        progress_callback=lambda c, t: update_progress(
-                            c, t, progress_var, root
-                        ),
+                        overwrite=current_overwrite,
+                        filters=current_filters,
+                        progress_callback=progress_callback,
+                    )
+                elif mode == "patch":
+                    apply_patch(
+                        src,
+                        dst,
+                        progress_callback=progress_callback,
+                    )
+                elif current_source_files_mode:
+                    result = merge_source_files(
+                        src.split(";"),
+                        dst,
+                        extensions=None,
+                        filters=None,
+                        progress_callback=progress_callback,
                     )
                 else:
-                    # Use merge_source_folder for directory
-                    tokens = merge_source_folder(
+                    result = merge_source_folder(
                         src,
                         dst,
                         extensions=active_extensions,
-                        filters=filter_rules,
-                        progress_callback=lambda c, t: update_progress(
-                            c, t, progress_var, root
-                        ),
+                        filters=current_filters,
+                        progress_callback=progress_callback,
                     )
-                update_history(
-                    src,
-                    dst,
-                    operation_mode,
-                    source_entry,
-                    destination_entry,
-                    merge_source_history,
-                    merge_dest_history,
-                    split_source_history,
-                    split_dest_history,
-                    patch_source_history,
-                    patch_dest_history,
-                )
-                GMessageBox.showinfo(
-                    "Operation Complete",
-                    f"Successfully bundled source code into:\n{dst}\n\nEstimated Tokens: {tokens}",
-                )
-        except ValueError as ve:
-            # Handle specific validation errors from merge functions
-            GMessageBox.showerror("Operation Failed", str(ve))
-        except Exception as error:  # noqa: BLE001
-            # Handle other unexpected errors
-            GMessageBox.showerror("Operation Failed", str(error))
+                progress_queue.put(("done", mode, dst, result))
+            except Exception as error:  # noqa: BLE001
+                progress_queue.put(("error", error))
 
-        progress_var.set(0)
+        def poll_progress() -> None:
+            while True:
+                try:
+                    message = progress_queue.get_nowait()
+                except Empty:
+                    break
+                kind = message[0]
+                if kind == "progress":
+                    _, current, total = message
+                    update_progress(current, total, progress_var, root)
+                elif kind == "done":
+                    _, done_mode, done_dst, result = message
+                    execute_button.config(state="normal")
+                    progress_var.set(0)
+                    update_history(
+                        src,
+                        dst,
+                        operation_mode,
+                        source_entry,
+                        destination_entry,
+                        merge_source_history,
+                        merge_dest_history,
+                        split_source_history,
+                        split_dest_history,
+                        patch_source_history,
+                        patch_dest_history,
+                    )
+                    if done_mode == "split":
+                        GMessageBox.showinfo(
+                            "Operation Complete",
+                            f"Successfully split source code into:\n{done_dst}",
+                        )
+                    elif done_mode == "patch":
+                        GMessageBox.showinfo(
+                            "Operation Complete", "Patch applied successfully."
+                        )
+                    else:
+                        GMessageBox.showinfo(
+                            "Operation Complete",
+                            f"Successfully bundled source code into:\n{done_dst}\n\nEstimated Tokens: {result}",
+                        )
+                    return
+                elif kind == "error":
+                    _, error = message
+                    execute_button.config(state="normal")
+                    progress_var.set(0)
+                    GMessageBox.showerror("Operation Failed", str(error))
+                    return
+
+            if worker_thread.is_alive() or not progress_queue.empty():
+                root.after(50, poll_progress)
+            else:
+                execute_button.config(state="normal")
+                progress_var.set(0)
+
+        worker_thread = threading.Thread(target=worker, daemon=True)
+        worker_thread.start()
+        root.after(50, poll_progress)
 
     def update_source_label() -> None:
         """Updates source label based on operation mode and source files mode."""
@@ -2237,21 +2308,8 @@ def run_gui() -> None:
         """Handles Source Files Mode checkbox toggle."""
         update_source_label()
 
-    def toggle_operation_mode() -> None:
-        """Updates UI labels when operation mode changes."""
-        nonlocal last_mode
-        mode = operation_mode.get()
-
-        if (last_mode == "merge" and mode == "split") or (
-            last_mode == "split" and mode == "merge"
-        ):
-            src_val = source_var.get()
-            dst_val = dest_var.get()
-            source_var.set(dst_val)
-            dest_var.set(src_val)
-
-        last_mode = mode
-
+    def apply_mode_ui(mode: str) -> None:
+        """Updates labels and widget states for the selected mode."""
         if mode == "split":
             destination_label.config(text="Output Directory:")
             source_entry["values"] = split_source_history
@@ -2272,6 +2330,29 @@ def run_gui() -> None:
             source_files_check.config(state="normal")
 
         update_source_label()
+
+    def set_mode_without_swap(mode: str) -> None:
+        """Sets operation mode and refreshes UI without swapping paths."""
+        nonlocal last_mode
+        operation_mode.set(mode)
+        last_mode = mode
+        apply_mode_ui(mode)
+
+    def toggle_operation_mode() -> None:
+        """Updates UI labels when operation mode changes."""
+        nonlocal last_mode
+        mode = operation_mode.get()
+
+        if (last_mode == "merge" and mode == "split") or (
+            last_mode == "split" and mode == "merge"
+        ):
+            src_val = source_var.get()
+            dst_val = dest_var.get()
+            source_var.set(dst_val)
+            dest_var.set(src_val)
+
+        last_mode = mode
+        apply_mode_ui(mode)
 
     # Main GUI Layout
     main_frame = ttk.Frame(root, padding=10)
@@ -2398,10 +2479,11 @@ def run_gui() -> None:
     update_source_label()
 
     root.mainloop()
+    return 0
 
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
-        run_cli()
+        sys.exit(run_cli())
     else:
-        run_gui()
+        sys.exit(run_gui())
