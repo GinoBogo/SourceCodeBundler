@@ -15,13 +15,21 @@ A versatile Python utility designed to merge multiple source code files into a s
 - **Safety**: Checks for path traversal attempts during the split process.
 - **Token Estimation**: Provides an estimated token count for the bundled content to help size context for LLMs.
 
-![figure_01.png](docs/images/figure_01.png)
+<p align="center">
+  <img src="docs/images/figure_01.png" alt="Merge mode main window">
+</p>
 
-![figure_02.png](docs/images/figure_02.png)
+<p align="center">
+  <img src="docs/images/figure_02.png" alt="Source Files Mode">
+</p>
 
-![figure_03.png](docs/images/figure_03.png)
+<p align="center">
+  <img src="docs/images/figure_03.png" alt="Options dialog - Filters tab">
+</p>
 
-![figure_04.png](docs/images/figure_04.png)
+<p align="center">
+  <img src="docs/images/figure_04.png" alt="Split mode">
+</p>
 
 ## Requirements
 
