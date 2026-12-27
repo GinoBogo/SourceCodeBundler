@@ -7,9 +7,9 @@ A versatile Python utility designed to merge multiple source code files into a s
 - **Merge Mode**: Recursively scans a directory and combines source files into a single text file.
 - **Split Mode**: Reconstructs the original file and directory structure from a bundled file.
 - **Patch Mode**: Applies standard diff/patch files to a target directory.
-- **Source Files Mode**: Select and merge specific individual files (bypasses extension/filter restrictions).
+- **Source Files Mode**: Manage a list of individual files with Add/Remove/Clear actions (bypasses extension/filter restrictions).
 - **Language Support**: Automatically handles comment syntax for headers in Python (`.py`), Rust (`.rs`), C/C++ (`.c`, `.h`, `.cpp`, `.hpp`), CSS (`.css`), and TOML (`.toml`).
-- **GUI Interface**: User-friendly graphical interface built with Tkinter.
+- **GUI Interface**: Styled graphical interface built with Tkinter, including a menu bar, status bar, validation feedback, and background operations with cancellation.
 - **CLI Support**: Command-line interface for batch processing and automation.
 - **Configurable**: Select specific file extensions to include/exclude via the Options menu.
 - **Safety**: Checks for path traversal attempts during the split process.
@@ -50,19 +50,19 @@ python source_code_bundler.py
 ### Merging Files (Bundle)
 
 1. Select **Merge Mode**.
-2. Click **Browse** next to "Source Directory" to choose the folder containing your source code.
-3. Click **Save As** next to "Output File" to choose where to save the bundled text file.
-4. (Optional) Click **Options** to filter specific file extensions and manage project settings.
+2. For a directory merge, click **Browse** next to "Source Directory" to choose the folder.
+3. For individual files, enable **Source Files Mode** and use **Add**, **Remove**, and **Clear** to manage the list.
+4. Click **Select** next to "Output File" to choose the output bundle path.
+5. (Optional) Click **Options** to configure extensions and filters.
+6. Click **Merge**. Long operations show progress and can be cancelled with **Cancel**.
 
 ### Project Files (Open/Save)
 
-The Options dialog supports saving and loading project files:
+Project actions are available from the **File** menu:
 
-1. Click **Options** to open the configuration dialog.
-2. **Save Project**: Saves your current settings (extensions, filters, overwrite mode, and recent paths) to a JSON file.
-3. **Open Project**: Loads a previously saved project file and restores all settings.
-4. **Apply**: Applies changes made in the Options dialog to the global application state.
-5. **Cancel**: Discards changes and closes the Options dialog.
+- **Open Project…** (`Ctrl+O`)
+- **Save Project…** (`Ctrl+S`)
+- **Recent Projects** for quick access to previously saved projects
 
 Project files store:
 - Active operation mode and Source Files Mode state
@@ -72,27 +72,33 @@ Project files store:
 - Overwrite mode preference
 - Per-mode source/destination history (up to 10 entries each)
 
-This allows you to:
-- Save different configurations for different projects
-- Share project configurations between machines
-- Quickly restore your preferred workspace setup
-- Backup your settings before making changes
+### Options Dialog
 
-5. Click **Execute**. The application will display the estimated token count upon completion.
+- The **Extensions** tab uses standard checkboxes.
+- The **Filters** tab provides Add, Edit, Remove, and Toggle buttons; double-clicking a rule also opens the editor.
+- Changes are staged locally: use **OK** or **Apply** to commit them, or **Cancel** to discard them.
 
 ### Splitting Files (Unbundle)
 
 1. Select **Split Mode**.
 2. Click **Browse** next to "Source File" to select a previously bundled file.
-3. Click **Save As** (which acts as a directory selector in this mode) to choose the destination folder for the extracted files.
-4. Click **Execute**.
+3. Click **Select** next to "Output Directory" to choose the destination folder.
+4. Click **Split**.
 
 ### Applying Patches
 
 1. Select **Patch Mode**.
 2. Click **Browse** next to "Patch File" to select your `.patch` or `.diff` file.
-3. Click **Save As** (acts as directory selector) to choose the target directory where the patch should be applied.
-4. Click **Execute**.
+3. Click **Select** next to "Target Directory" to choose where the patch should be applied.
+4. Click **Patch**.
+
+### Keyboard Shortcuts
+
+- `Ctrl+O`: Open Project
+- `Ctrl+S`: Save Project
+- `F5`: Run the current operation
+- `Esc`: Cancel a running operation
+- `Ctrl+Q`: Exit
 
 ### Command-Line Interface (CLI)
 
@@ -114,12 +120,17 @@ python source_code_bundler.py --patch changes.patch /path/to/target --strip 2
 
 - `--extensions` sets the extension list for directory merges (default: `.py .rs .c .h .cpp .hpp .css .toml`).
 - `--overwrite` is required to replace an existing output file in merge mode and allows overwriting during split.
+- `--quiet` suppresses informational output while preserving exit codes.
+- `--version` prints the application version and exits.
+- `--help` includes usage examples.
 - The CLI returns exit code `0` on success and `1` on operational errors.
 - `--strip` controls the `patch -p` value for patch mode (default `0`).
 
 ### Behavior Notes
 
 - Bundles include a commented header describing the format and reminding agents to preserve original file formatting.
+- The GUI uses a consistent light theme and enables Windows high-DPI awareness when available.
+- Merge and split operations run in the background; merges are atomic and clean up temporary output on cancellation. Split cancellation may leave files already written, and patch cancellation is best-effort.
 - An empty extension selection or no matching files raises an error instead of producing an empty bundle.
 - Output files located inside the source directory are excluded from the merge.
 - Source directories under hidden ancestors are supported; hidden subdirectories remain excluded.

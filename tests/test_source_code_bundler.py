@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -1611,6 +1612,200 @@ class TestRegressionFixes(unittest.TestCase):
         )
         self.assertEqual(gui_result.returncode, 1)
         self.assertIn("Tkinter is required", gui_result.stderr)
+
+
+class TestGUIAndUIFeatures(unittest.TestCase):
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+        self.src_dir = os.path.join(self.test_dir, "src")
+        os.makedirs(self.src_dir)
+        self._root = None
+        self._app = None
+
+    def tearDown(self):
+        self._app = None
+        if self._root is not None:
+            with contextlib.suppress(Exception):
+                self._root.destroy()
+        shutil.rmtree(self.test_dir, ignore_errors=True)
+
+    def _make_app(self):
+        import tkinter as tk
+
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("Tk is not available")
+        root.withdraw()
+        self._root = root
+        app = source_code_bundler.BundlerGUI(root, {})
+        self._app = app
+        return app
+
+    def test_mode_switch_preserves_paths(self):
+        app = self._make_app()
+        app.operation_mode.set("merge")
+        app.on_mode_change()
+        app.source_var.set("/tmp/merge_src")
+        app.dest_var.set("/tmp/merge_dst.py")
+
+        app.operation_mode.set("split")
+        app.on_mode_change()
+        self.assertEqual(app.destination_button.cget("text"), "Select")
+        self.assertEqual(app.execute_button.cget("text"), "Split")
+        app.source_var.set("/tmp/bundle.py")
+        app.dest_var.set("/tmp/split_out")
+
+        app.operation_mode.set("merge")
+        app.on_mode_change()
+        self.assertEqual(app.source_var.get(), "/tmp/merge_src")
+        self.assertEqual(app.dest_var.get(), "/tmp/merge_dst.py")
+        self.assertEqual(app.execute_button.cget("text"), "Merge")
+        self.assertEqual(app.destination_button.cget("text"), "Select")
+
+    def test_source_files_list_management(self):
+        app = self._make_app()
+        file_a = os.path.join(self.test_dir, "a.py")
+        file_b = os.path.join(self.test_dir, "b.py")
+        for path in (file_a, file_b):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("print(1)\n")
+
+        app.source_files_mode.set(True)
+        app.update_mode_ui()
+        with patch.object(
+            source_code_bundler, "select_files", return_value=[file_a, file_b]
+        ):
+            app.add_source_files()
+
+        self.assertEqual(len(app.mode_state["merge"]["source_files"]), 2)
+        self.assertEqual(len(app.files_tree.get_children()), 2)
+        self.assertTrue(app.execute_button.instate(["disabled"]))
+
+        app.dest_var.set(os.path.join(self.test_dir, "bundle.py"))
+        self.assertTrue(app.validate_inputs())
+        self.assertFalse(app.execute_button.instate(["disabled"]))
+
+        first = app.files_tree.get_children()[0]
+        app.files_tree.selection_set(first)
+        app.remove_selected_files()
+        self.assertEqual(len(app.mode_state["merge"]["source_files"]), 1)
+
+        app.clear_source_files()
+        self.assertEqual(app.mode_state["merge"]["source_files"], [])
+        self.assertFalse(app.validate_inputs())
+
+    def test_options_dialog_apply_and_cancel(self):
+        app = self._make_app()
+        app.filter_rules = [{"rule": "node_modules", "active": True}]
+        dialog = source_code_bundler.OptionsDialog(app)
+        dialog.local_extension_vars[".py"].set(False)
+        dialog.local_filter_rules.append({"rule": "*.log", "active": True})
+        dialog.apply()
+        self.assertFalse(app.extension_vars[".py"].get())
+        self.assertEqual(len(app.filter_rules), 2)
+        dialog.cancel()
+
+        dialog2 = source_code_bundler.OptionsDialog(app)
+        dialog2.local_extension_vars[".rs"].set(False)
+        dialog2.cancel()
+        self.assertTrue(app.extension_vars[".rs"].get())
+
+    def test_cli_quiet_suppresses_success_output(self):
+        with open(os.path.join(self.src_dir, "a.py"), "w", encoding="utf-8") as f:
+            f.write("print(1)\n")
+        out = os.path.join(self.test_dir, "out.py")
+        with (
+            patch("builtins.print") as mock_print,
+            patch.object(
+                sys,
+                "argv",
+                ["source_code_bundler.py", "--merge", self.src_dir, out, "--quiet"],
+            ),
+        ):
+            result = source_code_bundler.run_cli()
+        self.assertEqual(result, 0)
+        mock_print.assert_not_called()
+
+    def test_progress_callback_cancellation_cleans_output(self):
+        with open(os.path.join(self.src_dir, "a.py"), "w", encoding="utf-8") as f:
+            f.write("print(1)\n")
+        bundle = os.path.join(self.test_dir, "bundle.py")
+        cancel_event = threading.Event()
+
+        def progress_callback(*_args):
+            cancel_event.set()
+            if cancel_event.is_set():
+                raise source_code_bundler.OperationCancelled()
+
+        with self.assertRaises(source_code_bundler.OperationCancelled):
+            source_code_bundler.merge_source_folder(
+                self.src_dir,
+                bundle,
+                extensions=[".py"],
+                progress_callback=progress_callback,
+            )
+
+        self.assertFalse(os.path.exists(bundle))
+        leftovers = [
+            name
+            for name in os.listdir(self.test_dir)
+            if name.startswith(".bundle.py.")
+        ]
+        self.assertEqual(leftovers, [])
+
+    def test_cli_version(self):
+        script = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "source_code_bundler.py",
+        )
+        result = subprocess.run(
+            [sys.executable, script, "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(source_code_bundler.VERSION, result.stdout)
+
+    @patch("source_code_bundler.GMessageBox.showinfo")
+    def test_project_save_and_open_restores_state(self, mock_showinfo):
+        app = self._make_app()
+        app.operation_mode.set("split")
+        app.on_mode_change()
+        app.source_var.set("/path/bundle.py")
+        app.dest_var.set("/path/out")
+        app.source_files_mode.set(True)
+        app.extension_vars[".py"].set(False)
+        app.filter_rules = [{"rule": "*.log", "active": False}]
+
+        project_path = os.path.join(self.test_dir, "project.json")
+        with patch.object(
+            source_code_bundler.filedialog,
+            "asksaveasfilename",
+            return_value=project_path,
+        ):
+            app.save_project()
+
+        app.operation_mode.set("merge")
+        app.on_mode_change()
+        app.source_var.set("changed")
+        app.dest_var.set("changed")
+        app.extension_vars[".py"].set(True)
+
+        with patch.object(
+            source_code_bundler.filedialog,
+            "askopenfilename",
+            return_value=project_path,
+        ):
+            app.open_project()
+
+        self.assertEqual(app.current_mode, "split")
+        self.assertEqual(app.source_var.get(), "/path/bundle.py")
+        self.assertEqual(app.dest_var.get(), "/path/out")
+        self.assertFalse(app.extension_vars[".py"].get())
+        self.assertTrue(app.source_files_mode.get())
+        self.assertEqual(app.filter_rules[0]["rule"], "*.log")
 
 
 if __name__ == "__main__":

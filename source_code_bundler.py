@@ -33,9 +33,11 @@ from typing import Any, cast
 
 try:
     import tkinter as tk
+    import tkinter.font as tkfont
     from tkinter import filedialog, ttk
 except ImportError:  # pragma: no cover
     tk = None
+    tkfont = None
     filedialog = None
     ttk = None
 
@@ -50,6 +52,24 @@ GUI_CHECKED_CHAR   = "✓"
 GUI_UNCHECKED_CHAR = "☐"
 FILE_ENCODINGS     = ["utf-8", "cp1252", "latin-1"]
 BUTTON_WIDTH       = 10
+FIELD_LABEL_WIDTH  = 18
+VERSION            = "1.1"
+
+COLORS = {
+    "canvas": "#F4F6FA",
+    "surface": "#FFFFFF",
+    "surface_alt": "#F8FAFC",
+    "border": "#D8DEE9",
+    "text": "#0F172A",
+    "text_muted": "#64748B",
+    "primary": "#2563EB",
+    "primary_hover": "#1D4ED8",
+    "primary_active": "#1E40AF",
+    "success": "#15803D",
+    "warning": "#B45309",
+    "danger": "#DC2626",
+    "disabled": "#94A3B8",
+}
 
 DEFAULT_EXTENSIONS = [
     ".py",
@@ -913,6 +933,279 @@ def apply_patch(
 # GUI Helper Functions
 
 
+class OperationCancelled(Exception):
+    """Raised to stop an ongoing operation from a progress callback."""
+
+
+def _pick_font_family(root: tk.Tk) -> str:
+    """Selects a preferred UI font family available on the platform."""
+    if tkfont is None:
+        return "Helvetica"
+    available = set(tkfont.families(root))
+    for family in (
+        "Segoe UI",
+        "SF Pro Text",
+        "Helvetica Neue",
+        "DejaVu Sans",
+        "Helvetica",
+    ):
+        if family in available:
+            return family
+    return "Helvetica"
+
+
+def configure_styles(root: tk.Tk) -> None:
+    """Applies the application colour palette and ttk styles."""
+    style = ttk.Style(root)
+    if "clam" in style.theme_names():
+        style.theme_use("clam")
+
+    family = _pick_font_family(root)
+    base = (family, 10)
+    small = (family, 9)
+    section = (family, 12, "bold")
+    title = (family, 16, "bold")
+
+    root.configure(bg=COLORS["canvas"])
+    style.configure(
+        ".",
+        font=base,
+        background=COLORS["canvas"],
+        foreground=COLORS["text"],
+    )
+    style.configure("TFrame", background=COLORS["canvas"])
+    style.configure("App.TFrame", background=COLORS["canvas"])
+    style.configure("Surface.TFrame", background=COLORS["surface"])
+    style.configure(
+        "Card.TFrame",
+        background=COLORS["surface"],
+        bordercolor=COLORS["border"],
+        relief="solid",
+        borderwidth=1,
+    )
+    style.configure(
+        "StatusBar.TFrame",
+        background=COLORS["surface"],
+        bordercolor=COLORS["border"],
+        relief="solid",
+        borderwidth=1,
+    )
+    style.configure(
+        "Header.TLabel",
+        background=COLORS["canvas"],
+        foreground=COLORS["text"],
+        font=title,
+    )
+    style.configure(
+        "Subtitle.TLabel",
+        background=COLORS["canvas"],
+        foreground=COLORS["text_muted"],
+        font=small,
+    )
+    style.configure(
+        "Card.TLabel",
+        background=COLORS["surface"],
+        foreground=COLORS["text"],
+        font=base,
+    )
+    style.configure(
+        "Section.TLabel",
+        background=COLORS["surface"],
+        foreground=COLORS["text"],
+        font=section,
+    )
+    style.configure(
+        "Muted.TLabel",
+        background=COLORS["surface"],
+        foreground=COLORS["text_muted"],
+        font=small,
+    )
+    style.configure(
+        "Status.TLabel",
+        background=COLORS["surface"],
+        foreground=COLORS["text"],
+        font=small,
+    )
+    style.configure(
+        "StatusSuccess.TLabel",
+        background=COLORS["surface"],
+        foreground=COLORS["success"],
+        font=small,
+    )
+    style.configure(
+        "StatusWarning.TLabel",
+        background=COLORS["surface"],
+        foreground=COLORS["warning"],
+        font=small,
+    )
+    style.configure(
+        "StatusError.TLabel",
+        background=COLORS["surface"],
+        foreground=COLORS["danger"],
+        font=small,
+    )
+    style.configure(
+        "TButton",
+        background=COLORS["surface_alt"],
+        foreground=COLORS["text"],
+        bordercolor=COLORS["border"],
+        padding=(12, 8),
+        font=base,
+    )
+    style.map(
+        "TButton",
+        background=[("active", COLORS["border"]), ("pressed", COLORS["border"])],
+        foreground=[("disabled", COLORS["disabled"])],
+    )
+    style.configure(
+        "Accent.TButton",
+        background=COLORS["primary"],
+        foreground="#FFFFFF",
+        bordercolor=COLORS["primary"],
+        padding=(12, 8),
+        font=base,
+    )
+    style.map(
+        "Accent.TButton",
+        background=[
+            ("active", COLORS["primary_hover"]),
+            ("pressed", COLORS["primary_active"]),
+            ("disabled", COLORS["disabled"]),
+        ],
+        foreground=[("disabled", "#FFFFFF")],
+    )
+    style.configure(
+        "Danger.TButton",
+        background=COLORS["danger"],
+        foreground="#FFFFFF",
+        bordercolor=COLORS["danger"],
+        padding=(12, 8),
+        font=base,
+    )
+    style.map(
+        "Danger.TButton",
+        background=[("active", COLORS["warning"]), ("disabled", COLORS["disabled"])],
+        foreground=[("disabled", "#FFFFFF")],
+    )
+    style.configure(
+        "TCheckbutton",
+        background=COLORS["surface"],
+        foreground=COLORS["text"],
+        font=base,
+    )
+    style.map(
+        "TCheckbutton",
+        background=[("active", COLORS["surface"])],
+        foreground=[("disabled", COLORS["disabled"])],
+    )
+    style.configure(
+        "Mode.Toolbutton",
+        background=COLORS["surface_alt"],
+        foreground=COLORS["text"],
+        bordercolor=COLORS["border"],
+        padding=(12, 8),
+        font=base,
+    )
+    style.map(
+        "Mode.Toolbutton",
+        background=[
+            ("selected", COLORS["primary"]),
+            ("active", COLORS["border"]),
+        ],
+        foreground=[("selected", "#FFFFFF")],
+    )
+    style.configure(
+        "TEntry",
+        fieldbackground=COLORS["surface"],
+        foreground=COLORS["text"],
+        bordercolor=COLORS["border"],
+        lightcolor=COLORS["border"],
+        darkcolor=COLORS["border"],
+        padding=6,
+    )
+    style.map(
+        "TEntry",
+        bordercolor=[("focus", COLORS["primary"])],
+        lightcolor=[("focus", COLORS["primary"])],
+        darkcolor=[("focus", COLORS["primary"])],
+    )
+    style.configure(
+        "TCombobox",
+        fieldbackground=COLORS["surface"],
+        background=COLORS["surface"],
+        foreground=COLORS["text"],
+        arrowcolor=COLORS["text"],
+        bordercolor=COLORS["border"],
+        padding=6,
+    )
+    style.map(
+        "TCombobox",
+        fieldbackground=[("readonly", COLORS["surface"])],
+        bordercolor=[("focus", COLORS["primary"])],
+    )
+    style.configure(
+        "TNotebook",
+        background=COLORS["canvas"],
+        bordercolor=COLORS["border"],
+    )
+    style.configure(
+        "TNotebook.Tab",
+        background=COLORS["surface_alt"],
+        foreground=COLORS["text"],
+        padding=(14, 8),
+    )
+    style.map(
+        "TNotebook.Tab",
+        background=[("selected", COLORS["surface"])],
+        foreground=[("selected", COLORS["primary"])],
+    )
+    style.configure(
+        "Treeview",
+        background=COLORS["surface"],
+        fieldbackground=COLORS["surface"],
+        foreground=COLORS["text"],
+        rowheight=28,
+        font=base,
+        bordercolor=COLORS["border"],
+    )
+    style.map(
+        "Treeview",
+        background=[("selected", COLORS["primary"])],
+        foreground=[("selected", "#FFFFFF")],
+    )
+    style.configure(
+        "Treeview.Heading",
+        background=COLORS["surface_alt"],
+        foreground=COLORS["text_muted"],
+        font=(family, 9, "bold"),
+        relief="flat",
+    )
+    style.map("Treeview.Heading", background=[("active", COLORS["border"])])
+    style.configure(
+        "Horizontal.TProgressbar",
+        troughcolor=COLORS["surface_alt"],
+        background=COLORS["primary"],
+        bordercolor=COLORS["border"],
+        lightcolor=COLORS["primary"],
+        darkcolor=COLORS["primary"],
+        thickness=12,
+    )
+
+
+def _open_path(path: str) -> None:
+    """Opens a file or folder in the platform file manager."""
+    target = path if os.path.isdir(path) else os.path.dirname(path)
+    try:
+        if os.name == "nt":
+            os.startfile(target)  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", target])
+        else:
+            subprocess.Popen(["xdg-open", target])
+    except OSError as e:
+        print(f"Failed to open path: {e}")
+
+
 def get_font_style() -> tuple:
     """Returns consistent font styling based on operating system.
 
@@ -966,6 +1259,12 @@ def create_styled_button(
     )
 
 
+def _set_button_enabled(widget: ttk.Widget, enabled: bool) -> None:
+    """Enables or disables a button-like widget and updates its cursor."""
+    widget.state(["!disabled"] if enabled else ["disabled"])
+    widget.configure(cursor="hand2" if enabled else "")
+
+
 def get_checkbox_char(is_checked: bool) -> str:
     """Returns the appropriate checkbox character.
 
@@ -976,24 +1275,6 @@ def get_checkbox_char(is_checked: bool) -> str:
         str: Checkbox character (✓ or ☐).
     """
     return GUI_CHECKED_CHAR if is_checked else GUI_UNCHECKED_CHAR
-
-
-def insert_checkbox_item(
-    tree: ttk.Treeview, text: str, values: tuple, is_checked: bool = True
-) -> str:
-    """Inserts a checkbox item into a treeview.
-
-    Args:
-        tree: Treeview widget.
-        text: Display text for the item.
-        values: Values tuple for the item.
-        is_checked: Whether the checkbox is checked.
-
-    Returns:
-        str: Item ID of the inserted item.
-    """
-    checkbox_text = f" {get_checkbox_char(is_checked)} {text}"
-    return tree.insert("", "end", text=checkbox_text, values=values)
 
 
 class GMessageBox:
@@ -1009,25 +1290,33 @@ class GMessageBox:
 
         if icon == "information":
             # Blue circle with 'i'
-            canvas.create_text(28, 28, text="●", fill="#0078D7", font=(font_family, 72))
+            canvas.create_text(
+                28, 28, text="●", fill=COLORS["primary"], font=(font_family, 72)
+            )
             canvas.create_text(
                 28, 28, text="i", fill="white", font=(font_family, 22, "bold")
             )
         elif icon == "warning":
-            # Yellow triangle with '!'
-            canvas.create_text(28, 28, text="▲", fill="#FFC107", font=(font_family, 64))
+            # Amber triangle with '!'
             canvas.create_text(
-                28, 30, text="!", fill="black", font=(font_family, 22, "bold")
+                28, 28, text="▲", fill=COLORS["warning"], font=(font_family, 64)
+            )
+            canvas.create_text(
+                28, 30, text="!", fill="white", font=(font_family, 22, "bold")
             )
         elif icon == "error":
             # Red circle with 'X'
-            canvas.create_text(28, 28, text="●", fill="#E81123", font=(font_family, 72))
+            canvas.create_text(
+                28, 28, text="●", fill=COLORS["danger"], font=(font_family, 72)
+            )
             canvas.create_text(
                 28, 28, text="X", fill="white", font=(font_family, 20, "bold")
             )
         elif icon == "question":
             # Blue circle with '?'
-            canvas.create_text(28, 28, text="●", fill="#0078D7", font=(font_family, 72))
+            canvas.create_text(
+                28, 28, text="●", fill=COLORS["primary"], font=(font_family, 72)
+            )
             canvas.create_text(
                 28, 28, text="?", fill="white", font=(font_family, 22, "bold")
             )
@@ -1040,6 +1329,7 @@ class GMessageBox:
         buttons: list[tuple] | None = None,
         icon: str | None = None,
         rich_text: bool = False,
+        extra_actions: dict[str, Callable[[], None]] | None = None,
     ) -> Any:
         # Default buttons if not provided
         if buttons is None:
@@ -1061,12 +1351,12 @@ class GMessageBox:
         font_family, font_size, font_style = get_font_style()
 
         # Get dialog background color
-        bg_color = ttk.Style().lookup("TFrame", "background") or "#f0f0f0"
+        bg_color = COLORS["surface"]
 
-        main_frame = ttk.Frame(dialog, padding=20)
+        main_frame = ttk.Frame(dialog, padding=20, style="Surface.TFrame")
         main_frame.pack(fill=tk.BOTH, expand=True)
 
-        content_frame = ttk.Frame(main_frame)
+        content_frame = ttk.Frame(main_frame, style="Surface.TFrame")
         content_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 20))
 
         if icon:
@@ -1127,9 +1417,9 @@ class GMessageBox:
             text_widget.tag_configure(
                 "underline", font=(font_family, font_size, "normal", "underline")
             )
-            text_widget.tag_configure("red", foreground="#E81123")
-            text_widget.tag_configure("blue", foreground="#0078D7")
-            text_widget.tag_configure("green", foreground="#107C10")
+            text_widget.tag_configure("red", foreground=COLORS["danger"])
+            text_widget.tag_configure("blue", foreground=COLORS["primary"])
+            text_widget.tag_configure("green", foreground=COLORS["success"])
 
             # Rich text markup parsing with state tracking
             i = 0
@@ -1210,24 +1500,44 @@ class GMessageBox:
 
             text_widget.config(state=tk.DISABLED)
         else:
-            label = ttk.Label(
+            estimated_height = min(max(len(message) // 40 + 1, 2), 12)
+            text_widget = tk.Text(
                 content_frame,
-                text=message,
                 font=font_style,
-                wraplength=350,
-                justify=tk.LEFT,
+                wrap=tk.WORD,
+                width=40,
+                height=estimated_height,
+                relief=tk.FLAT,
+                borderwidth=0,
+                padx=0,
+                pady=0,
+                bg=bg_color,
+                selectbackground=COLORS["primary"],
+                selectforeground="#FFFFFF",
+                inactiveselectbackground=bg_color,
+                highlightthickness=0,
+                exportselection=False,
             )
-            label.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            text_widget.insert(tk.END, message)
+            text_widget.config(state=tk.DISABLED)
+            text_widget.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         # Button setup
-        btn_frame = ttk.Frame(main_frame)
+        btn_frame = ttk.Frame(main_frame, style="Surface.TFrame")
         btn_frame.pack(fill=tk.X)
-        container = ttk.Frame(btn_frame)
+        container = ttk.Frame(btn_frame, style="Surface.TFrame")
         container.pack(anchor=tk.CENTER)
         result = None
 
         def on_btn(value):
             nonlocal result
+            if value == "__copy_message__":
+                dialog.clipboard_clear()
+                dialog.clipboard_append(message)
+                return
+            if extra_actions and value in extra_actions:
+                extra_actions[value]()
+                return
             result = value
             dialog.destroy()
 
@@ -1237,8 +1547,9 @@ class GMessageBox:
                 container,
                 text=text,
                 command=lambda v=value: on_btn(v),
-                width=10,
+                width=BUTTON_WIDTH,
                 cursor="hand2",
+                style="Accent.TButton" if default else "TButton",
             )
             btn.pack(side=tk.LEFT, padx=5)
             if default:
@@ -1297,7 +1608,7 @@ class GMessageBox:
             title,
             message,
             parent,
-            [("OK", None, True)],
+            [("Copy", "__copy_message__", False), ("OK", None, True)],
             icon="error",
             rich_text=rich_text,
         )
@@ -1437,82 +1748,6 @@ def _create_rule_input_dialog(
 
 
 # ==============================================================================
-# GUI Callback Functions
-
-
-def update_progress(
-    current: int,
-    total: int,
-    progress_var: tk.DoubleVar,
-    root: tk.Tk,
-) -> None:
-    """Update progress bar based on current progress.
-
-    Args:
-        current: Current progress value.
-        total: Total value for 100% completion.
-        progress_var: Progress bar variable.
-        root: Tkinter root window.
-    """
-    if total > 0:
-        percentage = (current / total) * 100
-        progress_var.set(percentage)
-        root.update_idletasks()
-
-
-def update_history(
-    src: str,
-    dst: str,
-    operation_mode: tk.StringVar,
-    source_entry: ttk.Combobox,
-    destination_entry: ttk.Combobox,
-    merge_source_history: list,
-    merge_dest_history: list,
-    split_source_history: list,
-    split_dest_history: list,
-    patch_source_history: list,
-    patch_dest_history: list,
-) -> None:
-    """Updates the history for source and destination comboboxes.
-
-    Args:
-        src: Source path.
-        dst: Destination path.
-        operation_mode: StringVar indicating operation mode.
-        source_entry: Source combobox widget.
-        destination_entry: Destination combobox widget.
-        merge_source_history: Merge mode source history list.
-        merge_dest_history: Merge mode destination history list.
-        split_source_history: Split mode source history list.
-        split_dest_history: Split mode destination history list.
-        patch_source_history: Patch mode source history list.
-        patch_dest_history: Patch mode destination history list.
-    """
-    mode = operation_mode.get()
-    if mode == "split":
-        s_hist = split_source_history
-        d_hist = split_dest_history
-    elif mode == "patch":
-        s_hist = patch_source_history
-        d_hist = patch_dest_history
-    else:
-        s_hist = merge_source_history
-        d_hist = merge_dest_history
-
-    if src in s_hist:
-        s_hist.remove(src)
-    s_hist.insert(0, src)
-    del s_hist[10:]
-    source_entry["values"] = s_hist
-
-    if dst in d_hist:
-        d_hist.remove(dst)
-    d_hist.insert(0, dst)
-    del d_hist[10:]
-    destination_entry["values"] = d_hist
-
-
-# ==============================================================================
 # Execution Modes
 
 
@@ -1522,7 +1757,28 @@ def run_cli() -> int:
     Returns:
         int: Process exit status (0 on success, 1 on failure).
     """
-    parser = argparse.ArgumentParser(description="Source Code Bundler")
+    parser = argparse.ArgumentParser(
+        description="Source Code Bundler",
+        epilog=(
+            "Examples:\n"
+            "  python source_code_bundler.py --merge ./src bundle.py\n"
+            '  python source_code_bundler.py --merge "a.py;b.py" bundle.py --source-files\n'
+            "  python source_code_bundler.py --split bundle.py ./output --overwrite\n"
+            "  python source_code_bundler.py --patch changes.patch ./target --strip 2"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {VERSION}",
+    )
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Suppress informational output",
+    )
 
     group = parser.add_mutually_exclusive_group(required=True)
 
@@ -1575,6 +1831,10 @@ def run_cli() -> int:
 
     args = parser.parse_args()
 
+    def info(message: str) -> None:
+        if not args.quiet:
+            print(message)
+
     if args.merge:
         source, output = args.merge
         output_path = Path(output)
@@ -1584,7 +1844,7 @@ def run_cli() -> int:
                 "Use --overwrite to replace it."
             )
             return 1
-        print(f"Merging files from '{source}' to '{output}'...")
+        info(f"Merging files from '{source}' to '{output}'...")
         try:
             if args.source_files:
                 tokens = merge_source_files(
@@ -1592,32 +1852,1455 @@ def run_cli() -> int:
                 )
             else:
                 tokens = merge_source_folder(source, output, extensions=args.extensions)
-            print(f"Merge completed successfully. Estimated tokens: {tokens}")
+            info(f"Merge completed successfully. Estimated tokens: {tokens}")
             return 0
         except Exception as e:  # noqa: BLE001
             print(f"Error during merge: {e}")
             return 1
     elif args.split:
         source, output = args.split
-        print(f"Splitting files from '{source}' to '{output}'...")
+        info(f"Splitting files from '{source}' to '{output}'...")
         try:
             split_source_code(source, output, overwrite=args.overwrite)
-            print("Split completed successfully.")
+            info("Split completed successfully.")
             return 0
         except Exception as e:  # noqa: BLE001
             print(f"Error during split: {e}")
             return 1
     elif args.patch:
         patch_file, target_dir = args.patch
-        print(f"Applying patch '{patch_file}' to '{target_dir}'...")
+        info(f"Applying patch '{patch_file}' to '{target_dir}'...")
         try:
             apply_patch(patch_file, target_dir, strip=args.strip)
-            print("Patch applied successfully.")
+            info("Patch applied successfully.")
             return 0
         except Exception as e:  # noqa: BLE001
             print(f"Error during patch: {e}")
             return 1
     return 1
+
+
+def enable_dpi_awareness() -> None:
+    """Enables DPI awareness on Windows when supported."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except (AttributeError, ImportError, OSError):
+        return
+
+
+class BundlerGUI:
+    """Main application window for Source Code Bundler."""
+
+    def __init__(self, root: tk.Tk, config: dict) -> None:
+        self.root = root
+        self.config = config
+        configure_styles(root)
+        self.root.title("Source Code Bundler")
+        self._apply_initial_geometry()
+
+        self.current_mode = "merge"
+        self.mode_state: dict[str, dict] = {
+            "merge": {"source": "", "destination": "", "source_files": []},
+            "split": {"source": "", "destination": ""},
+            "patch": {"source": "", "destination": ""},
+        }
+
+        self.merge_source_history = list(config.get("merge_source_history", []))[:10]
+        self.merge_dest_history = list(config.get("merge_dest_history", []))[:10]
+        self.split_source_history = list(config.get("split_source_history", []))[:10]
+        self.split_dest_history = list(config.get("split_dest_history", []))[:10]
+        self.patch_source_history = list(config.get("patch_source_history", []))[:10]
+        self.patch_dest_history = list(config.get("patch_dest_history", []))[:10]
+
+        for mode in ("merge", "split", "patch"):
+            source_hist, dest_hist = self._history_for_mode(mode)
+            if source_hist:
+                self.mode_state[mode]["source"] = source_hist[0]
+            if dest_hist:
+                self.mode_state[mode]["destination"] = dest_hist[0]
+
+        self.extension_vars = {
+            ext: tk.BooleanVar(value=config.get("extensions", {}).get(ext, True))
+            for ext in DEFAULT_EXTENSIONS
+        }
+        self.overwrite_mode = tk.BooleanVar(value=config.get("overwrite_mode", False))
+        self.source_files_mode = tk.BooleanVar(
+            value=config.get("source_files_mode", False)
+        )
+        self.filter_rules = _dedupe_filter_rules(
+            [f.copy() for f in config.get("filters", [])]
+        )
+
+        self.source_var = tk.StringVar()
+        self.dest_var = tk.StringVar()
+        self.operation_mode = tk.StringVar(value=self.current_mode)
+        self.progress_var = tk.DoubleVar(value=0)
+        self.status_var = tk.StringVar(value="Ready")
+        self.summary_var = tk.StringVar(value="")
+        self.progress_label_var = tk.StringVar(value="Idle")
+
+        self.operation_running = False
+        self.worker_thread: threading.Thread | None = None
+        self.progress_queue: Queue = Queue()
+        self.cancel_event = threading.Event()
+        self._operation_source = ""
+
+        self.recent_projects = [
+            str(path) for path in config.get("recent_projects", [])[:10]
+        ]
+        self.recent_menu: tk.Menu | None = None
+        self._filetypes = [
+            (f"{ext} files", f"*{ext}") for ext in DEFAULT_EXTENSIONS
+        ] + [("Text files", "*.txt"), ("All files", "*.*")]
+
+        self.build_ui()
+        self.build_menu()
+        self.bind_shortcuts()
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.source_var.trace_add("write", self._on_source_var_change)
+        self.dest_var.trace_add("write", self._on_dest_var_change)
+        self.source_var.set(self.mode_state[self.current_mode]["source"])
+        self.dest_var.set(self.mode_state[self.current_mode]["destination"])
+        self.update_mode_ui()
+        self.validate_inputs()
+
+    # ------------------------------------------------------------------
+    # Setup helpers
+
+    def _apply_initial_geometry(self) -> None:
+        geometry = self.config.get("geometry")
+        if geometry:
+            self.root.geometry(geometry)
+        else:
+            width, height = 800, 700
+            screen_width = self.root.winfo_screenwidth()
+            screen_height = self.root.winfo_screenheight()
+            x = (screen_width - width) // 2
+            y = (screen_height - height) // 2
+            self.root.geometry(f"{width}x{height}+{x}+{y}")
+        self.root.minsize(720, 560)
+
+    def _history_for_mode(self, mode: str) -> tuple[list[str], list[str]]:
+        if mode == "split":
+            return self.split_source_history, self.split_dest_history
+        if mode == "patch":
+            return self.patch_source_history, self.patch_dest_history
+        return self.merge_source_history, self.merge_dest_history
+
+    def build_ui(self) -> None:
+        main = ttk.Frame(self.root, style="App.TFrame", padding=16)
+        main.pack(fill=tk.BOTH, expand=True)
+        main.columnconfigure(0, weight=1)
+        main.rowconfigure(2, weight=1)
+
+        header = ttk.Frame(main, style="App.TFrame")
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        ttk.Label(
+            header, text="Source Code Bundler", style="Header.TLabel"
+        ).pack(anchor="w")
+        ttk.Label(
+            header,
+            text="Merge, split, and patch source bundles with a clean workflow.",
+            style="Subtitle.TLabel",
+        ).pack(anchor="w", pady=(2, 0))
+
+        mode_card = ttk.Frame(main, style="Card.TFrame", padding=12)
+        mode_card.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+        mode_card.columnconfigure(0, weight=1)
+        ttk.Label(mode_card, text="Operation Mode", style="Section.TLabel").grid(
+            row=0, column=0, sticky="w", pady=(0, 8)
+        )
+
+        mode_row = ttk.Frame(mode_card, style="Surface.TFrame")
+        mode_row.grid(row=1, column=0, sticky="w")
+        self.mode_buttons = []
+        for value, label in (("merge", "Merge"), ("split", "Split"), ("patch", "Patch")):
+            mode_button = ttk.Radiobutton(
+                mode_row,
+                text=label,
+                value=value,
+                variable=self.operation_mode,
+                style="Mode.Toolbutton",
+                command=self.on_mode_change,
+                width=BUTTON_WIDTH,
+                cursor="hand2",
+            )
+            mode_button.pack(side=tk.LEFT, padx=(0, 8))
+            self.mode_buttons.append(mode_button)
+
+        options_row = ttk.Frame(mode_card, style="Surface.TFrame")
+        options_row.grid(row=2, column=0, sticky="w", pady=(10, 0))
+        self.source_files_check = ttk.Checkbutton(
+            options_row,
+            text="Source Files Mode",
+            variable=self.source_files_mode,
+            command=self.on_source_files_toggle,
+        )
+        self.source_files_check.pack(side=tk.LEFT, padx=(0, 16))
+        self.overwrite_check = ttk.Checkbutton(
+            options_row,
+            text="Overwrite existing files",
+            variable=self.overwrite_mode,
+        )
+        self.overwrite_check.pack(side=tk.LEFT)
+
+        paths_card = ttk.Frame(main, style="Card.TFrame", padding=12)
+        paths_card.grid(row=2, column=0, sticky="nsew", pady=(0, 12))
+        paths_card.columnconfigure(0, weight=1)
+        paths_card.rowconfigure(0, weight=1)
+
+        self.source_row = ttk.Frame(paths_card, style="Surface.TFrame")
+        self.source_row.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        self.source_row.columnconfigure(1, weight=1)
+        self.source_label = ttk.Label(
+            self.source_row,
+            text="Source Directory:",
+            style="Card.TLabel",
+            width=FIELD_LABEL_WIDTH,
+            anchor="e",
+        )
+        self.source_label.grid(row=0, column=0, sticky="e", padx=(0, 8))
+        self.source_entry = ttk.Combobox(
+            self.source_row,
+            textvariable=self.source_var,
+            values=self.merge_source_history,
+        )
+        self.source_entry.grid(row=0, column=1, sticky="ew")
+        self.source_button = ttk.Button(
+            self.source_row,
+            text="Browse",
+            command=self.select_source,
+            cursor="hand2",
+            width=BUTTON_WIDTH,
+        )
+        self.source_button.grid(row=0, column=2, padx=(8, 0))
+
+        self.files_panel = ttk.Frame(paths_card, style="Surface.TFrame")
+        self.files_panel.grid(row=0, column=0, sticky="nsew", pady=(0, 10))
+        files_header = ttk.Frame(self.files_panel, style="Surface.TFrame")
+        files_header.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(files_header, text="Source Files", style="Section.TLabel").pack(
+            side=tk.LEFT
+        )
+        self.file_count_label = ttk.Label(
+            files_header, text="0 files selected", style="Muted.TLabel"
+        )
+        self.file_count_label.pack(side=tk.RIGHT)
+
+        files_buttons = ttk.Frame(self.files_panel, style="Surface.TFrame")
+        files_buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+        self.add_files_button = ttk.Button(
+            files_buttons,
+            text="Add",
+            command=self.add_source_files,
+            cursor="hand2",
+            width=BUTTON_WIDTH,
+        )
+        self.add_files_button.pack(side=tk.LEFT)
+        self.remove_files_button = ttk.Button(
+            files_buttons,
+            text="Remove",
+            command=self.remove_selected_files,
+            cursor="",
+            state="disabled",
+            width=BUTTON_WIDTH,
+        )
+        self.remove_files_button.pack(side=tk.LEFT, padx=(8, 0))
+        self.clear_files_button = ttk.Button(
+            files_buttons,
+            text="Clear",
+            command=self.clear_source_files,
+            cursor="",
+            style="Danger.TButton",
+            state="disabled",
+            width=BUTTON_WIDTH,
+        )
+        self.clear_files_button.pack(side=tk.LEFT, padx=(8, 0))
+
+        files_tree_frame = ttk.Frame(self.files_panel, style="Surface.TFrame")
+        files_tree_frame.pack(fill=tk.BOTH, expand=True)
+        self.files_tree = ttk.Treeview(
+            files_tree_frame,
+            columns=("file", "folder"),
+            show="headings",
+            selectmode="extended",
+            height=6,
+        )
+        self.files_tree.heading("file", text="File")
+        self.files_tree.heading("folder", text="Folder")
+        self.files_tree.column("file", width=200, anchor="w")
+        self.files_tree.column("folder", width=420, anchor="w")
+        self.files_tree.tag_configure("odd", background=COLORS["surface"])
+        self.files_tree.tag_configure("even", background=COLORS["surface_alt"])
+        files_scroll = ttk.Scrollbar(
+            files_tree_frame, orient="vertical", command=self.files_tree.yview
+        )
+        self.files_tree.configure(yscrollcommand=files_scroll.set)
+        self.files_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        files_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.files_tree.bind(
+            "<<TreeviewSelect>>", lambda _e: self._update_file_buttons()
+        )
+
+        self.destination_row = ttk.Frame(paths_card, style="Surface.TFrame")
+        self.destination_row.grid(row=1, column=0, sticky="ew")
+        self.destination_row.columnconfigure(1, weight=1)
+        self.destination_label = ttk.Label(
+            self.destination_row,
+            text="Output File:",
+            style="Card.TLabel",
+            width=FIELD_LABEL_WIDTH,
+            anchor="e",
+        )
+        self.destination_label.grid(row=0, column=0, sticky="e", padx=(0, 8))
+        self.destination_entry = ttk.Combobox(
+            self.destination_row,
+            textvariable=self.dest_var,
+            values=self.merge_dest_history,
+        )
+        self.destination_entry.grid(row=0, column=1, sticky="ew")
+        self.destination_button = ttk.Button(
+            self.destination_row,
+            text="Select",
+            command=self.select_destination,
+            cursor="hand2",
+            width=BUTTON_WIDTH,
+        )
+        self.destination_button.grid(row=0, column=2, padx=(8, 0))
+
+        progress_card = ttk.Frame(main, style="Card.TFrame", padding=12)
+        progress_card.grid(row=3, column=0, sticky="ew", pady=(0, 12))
+        progress_card.columnconfigure(0, weight=1)
+        self.progress_bar = ttk.Progressbar(
+            progress_card,
+            variable=self.progress_var,
+            maximum=100,
+            style="Horizontal.TProgressbar",
+        )
+        self.progress_bar.grid(row=0, column=0, sticky="ew")
+        ttk.Label(
+            progress_card,
+            textvariable=self.progress_label_var,
+            style="Muted.TLabel",
+        ).grid(row=0, column=1, padx=(10, 0))
+
+        actions = ttk.Frame(main, style="App.TFrame")
+        actions.grid(row=4, column=0, sticky="ew", pady=(0, 12))
+        actions.columnconfigure(0, weight=1)
+        self.execute_button = ttk.Button(
+            actions,
+            text="Merge",
+            command=self.start_operation,
+            style="Accent.TButton",
+            cursor="hand2",
+            width=BUTTON_WIDTH,
+        )
+        self.execute_button.grid(row=0, column=0, sticky="w")
+        right_actions = ttk.Frame(actions, style="App.TFrame")
+        right_actions.grid(row=0, column=1, sticky="e")
+        self.options_button = ttk.Button(
+            right_actions,
+            text="Options",
+            command=self.show_options,
+            cursor="hand2",
+            width=BUTTON_WIDTH,
+        )
+        self.options_button.pack(side=tk.LEFT, padx=(0, 8))
+        self.cancel_button = ttk.Button(
+            right_actions,
+            text="Cancel",
+            command=self.cancel_operation,
+            cursor="",
+            state="disabled",
+            width=BUTTON_WIDTH,
+        )
+        self.cancel_button.pack(side=tk.LEFT, padx=(0, 8))
+        self.exit_button = ttk.Button(
+            right_actions,
+            text="Exit",
+            command=self.on_close,
+            cursor="hand2",
+            width=BUTTON_WIDTH,
+        )
+        self.exit_button.pack(side=tk.LEFT)
+
+        status_bar = ttk.Frame(main, style="StatusBar.TFrame", padding=(12, 8))
+        status_bar.grid(row=5, column=0, sticky="ew")
+        status_bar.columnconfigure(1, weight=1)
+        self.status_dot = ttk.Label(status_bar, text="●", style="Status.TLabel")
+        self.status_dot.grid(row=0, column=0, padx=(0, 8))
+        self.status_label = ttk.Label(
+            status_bar, textvariable=self.status_var, style="Status.TLabel"
+        )
+        self.status_label.grid(row=0, column=1, sticky="w")
+        self.summary_label = ttk.Label(
+            status_bar, textvariable=self.summary_var, style="Muted.TLabel"
+        )
+        self.summary_label.grid(row=0, column=2, sticky="e")
+
+    def build_menu(self) -> None:
+        menubar = tk.Menu(self.root)
+        file_menu = tk.Menu(menubar, tearoff=0)
+        file_menu.add_command(
+            label="Open Project…", accelerator="Ctrl+O", command=self.open_project
+        )
+        file_menu.add_command(
+            label="Save Project…", accelerator="Ctrl+S", command=self.save_project
+        )
+        self.recent_menu = tk.Menu(
+            file_menu, tearoff=0, postcommand=self._rebuild_recent_menu
+        )
+        file_menu.add_cascade(label="Recent Projects", menu=self.recent_menu)
+        file_menu.add_command(label="Clear History", command=self.clear_history)
+        file_menu.add_separator()
+        file_menu.add_command(
+            label="Exit", accelerator="Ctrl+Q", command=self.on_close
+        )
+        menubar.add_cascade(label="File", menu=file_menu)
+
+        tools_menu = tk.Menu(menubar, tearoff=0)
+        tools_menu.add_command(label="Options…", command=self.show_options)
+        menubar.add_cascade(label="Tools", menu=tools_menu)
+
+        help_menu = tk.Menu(menubar, tearoff=0)
+        help_menu.add_command(
+            label="Bundle Format Guide", command=self.show_format_guide
+        )
+        help_menu.add_command(label="About", command=self.show_about)
+        menubar.add_cascade(label="Help", menu=help_menu)
+
+        self.root.config(menu=menubar)
+
+    def bind_shortcuts(self) -> None:
+        self.root.bind("<Control-o>", lambda _e: self.open_project())
+        self.root.bind("<Control-s>", lambda _e: self.save_project())
+        self.root.bind("<F5>", lambda _e: self.start_operation())
+        self.root.bind("<Control-q>", lambda _e: self.on_close())
+        self.root.bind(
+            "<Escape>",
+            lambda _e: self.cancel_operation() if self.operation_running else None,
+        )
+
+    # ------------------------------------------------------------------
+    # Mode and path state
+
+    def _on_source_var_change(self, *_args) -> None:
+        if self.current_mode in self.mode_state:
+            self.mode_state[self.current_mode]["source"] = self.source_var.get()
+        self.validate_inputs()
+
+    def _on_dest_var_change(self, *_args) -> None:
+        if self.current_mode in self.mode_state:
+            self.mode_state[self.current_mode]["destination"] = self.dest_var.get()
+        self.validate_inputs()
+
+    def _save_current_paths_to_mode_state(self) -> None:
+        state = self.mode_state[self.current_mode]
+        state["source"] = self.source_var.get()
+        state["destination"] = self.dest_var.get()
+
+    def on_mode_change(self) -> None:
+        new_mode = self.operation_mode.get()
+        if new_mode == self.current_mode:
+            return
+        self._save_current_paths_to_mode_state()
+        self.current_mode = new_mode
+        state = self.mode_state[new_mode]
+        self.source_var.set(state.get("source", ""))
+        self.dest_var.set(state.get("destination", ""))
+        self.update_mode_ui()
+
+    def on_source_files_toggle(self) -> None:
+        self.update_mode_ui()
+        self.validate_inputs()
+
+    def update_mode_ui(self) -> None:
+        mode = self.current_mode
+        source_hist, dest_hist = self._history_for_mode(mode)
+        self.source_entry["values"] = source_hist
+        self.destination_entry["values"] = dest_hist
+
+        if mode == "split":
+            self.source_label.config(text="Source File:")
+            self.destination_label.config(text="Output Directory:")
+            self.destination_button.config(text="Select")
+            self.execute_button.config(text="Split")
+            self.overwrite_check.config(state="normal")
+            self.source_files_check.config(state="disabled")
+        elif mode == "patch":
+            self.source_label.config(text="Patch File:")
+            self.destination_label.config(text="Target Directory:")
+            self.destination_button.config(text="Select")
+            self.execute_button.config(text="Patch")
+            self.overwrite_check.config(state="disabled")
+            self.source_files_check.config(state="disabled")
+        else:
+            self.source_label.config(text="Source Directory:")
+            self.destination_label.config(text="Output File:")
+            self.destination_button.config(text="Select")
+            self.execute_button.config(text="Merge")
+            self.overwrite_check.config(state="disabled")
+            self.source_files_check.config(state="normal")
+
+        if mode == "merge" and self.source_files_mode.get():
+            self.source_row.grid_remove()
+            self.files_panel.grid()
+            self.refresh_files_tree()
+        else:
+            self.files_panel.grid_remove()
+            self.source_row.grid()
+
+        self._update_summary()
+
+    # ------------------------------------------------------------------
+    # Source file list
+
+    def refresh_files_tree(self) -> None:
+        files = self.mode_state["merge"]["source_files"]
+        for item in self.files_tree.get_children():
+            self.files_tree.delete(item)
+        for index, path in enumerate(files):
+            tag = "odd" if index % 2 == 0 else "even"
+            self.files_tree.insert(
+                "",
+                "end",
+                values=(os.path.basename(path), os.path.dirname(path)),
+                tags=(tag,),
+            )
+        count = len(files)
+        if count == 0:
+            self.file_count_label.config(text="No files selected — click Add")
+        else:
+            suffix = "file" if count == 1 else "files"
+            self.file_count_label.config(text=f"{count} {suffix} selected")
+        self._update_file_buttons()
+
+    def _update_file_buttons(self) -> None:
+        files = self.mode_state["merge"]["source_files"]
+        has_selection = bool(self.files_tree.selection())
+        _set_button_enabled(self.remove_files_button, has_selection)
+        _set_button_enabled(self.clear_files_button, bool(files))
+
+    def add_source_files(self) -> None:
+        selected = select_files("Select Source Files", self._filetypes)
+        if not selected:
+            return
+        files = self.mode_state["merge"]["source_files"]
+        existing = set(files)
+        for path in selected:
+            if path and path not in existing:
+                files.append(path)
+                existing.add(path)
+        self.refresh_files_tree()
+        self.validate_inputs()
+
+    def remove_selected_files(self) -> None:
+        selected = self.files_tree.selection()
+        if not selected:
+            return
+        indices = sorted(
+            (self.files_tree.index(item) for item in selected), reverse=True
+        )
+        files = self.mode_state["merge"]["source_files"]
+        for index in indices:
+            if 0 <= index < len(files):
+                del files[index]
+        self.refresh_files_tree()
+        self.validate_inputs()
+
+    def clear_source_files(self) -> None:
+        self.mode_state["merge"]["source_files"].clear()
+        self.refresh_files_tree()
+        self.validate_inputs()
+
+    # ------------------------------------------------------------------
+    # Validation and status
+
+    def validate_inputs(self) -> bool:
+        if self.operation_running:
+            return False
+
+        mode = self.current_mode
+        source = self.source_var.get().strip()
+        dest = self.dest_var.get().strip()
+        valid = False
+        message = ""
+        level = "info"
+
+        if mode == "merge":
+            if self.source_files_mode.get():
+                files = self.mode_state["merge"]["source_files"]
+                if not files:
+                    message = "Add one or more source files to begin."
+                elif not all(os.path.isfile(path) for path in files):
+                    message = "One or more selected files no longer exist."
+                    level = "warning"
+                elif not dest:
+                    message = "Select an output file."
+                else:
+                    valid = True
+                    message = "Ready to merge selected files."
+            elif not source:
+                message = "Select a source directory."
+            elif not Path(source).is_dir():
+                message = "Source directory does not exist."
+                level = "warning"
+            elif not dest:
+                message = "Choose an output file."
+            else:
+                valid = True
+                message = "Ready to merge the source directory."
+        elif mode == "split":
+            if not source:
+                message = "Select a bundled source file."
+            elif not Path(source).is_file():
+                message = "Source file does not exist."
+                level = "warning"
+            elif not dest:
+                message = "Choose an output directory."
+            else:
+                valid = True
+                message = "Ready to split the bundle."
+        else:
+            if not source:
+                message = "Select a patch file."
+            elif not Path(source).is_file():
+                message = "Patch file does not exist."
+                level = "warning"
+            elif not dest:
+                message = "Choose a target directory."
+            else:
+                valid = True
+                message = "Ready to apply the patch."
+
+        _set_button_enabled(self.execute_button, valid)
+        self._set_status(message, "info" if valid else level)
+        return valid
+
+    def _set_status(self, message: str, level: str = "info") -> None:
+        self.status_var.set(message)
+        colors = {
+            "info": COLORS["text_muted"],
+            "success": COLORS["success"],
+            "warning": COLORS["warning"],
+            "error": COLORS["danger"],
+        }
+        self.status_dot.configure(foreground=colors.get(level, colors["info"]))
+
+    def _update_summary(self) -> None:
+        active_extensions = sum(
+            1 for var in self.extension_vars.values() if var.get()
+        )
+        active_filters = sum(
+            1 for rule in self.filter_rules if rule.get("active", True)
+        )
+        self.summary_var.set(
+            f"{active_extensions} extensions · {active_filters} filters"
+        )
+
+    def _update_progress(self, current: int, total: int) -> None:
+        if total > 0:
+            percent = (current / total) * 100
+            self.progress_var.set(percent)
+            self.progress_label_var.set(f"{percent:.0f}%")
+            self._set_status("Working…", "info")
+
+    def _set_controls_enabled(self, enabled: bool) -> None:
+        widgets = [
+            self.execute_button,
+            self.options_button,
+            self.exit_button,
+            self.source_entry,
+            self.destination_entry,
+            self.source_button,
+            self.destination_button,
+            self.source_files_check,
+            self.overwrite_check,
+            self.add_files_button,
+            self.remove_files_button,
+            self.clear_files_button,
+            self.files_tree,
+            *self.mode_buttons,
+        ]
+        for widget in widgets:
+            if isinstance(widget, (ttk.Button, ttk.Radiobutton)):
+                _set_button_enabled(widget, enabled)
+            else:
+                widget.state(["!disabled"] if enabled else ["disabled"])
+        _set_button_enabled(self.cancel_button, False)
+        if enabled:
+            self.update_mode_ui()
+            self._update_file_buttons()
+            self.validate_inputs()
+
+    # ------------------------------------------------------------------
+    # File selectors
+
+    def select_source(self) -> None:
+        if self.current_mode == "patch":
+            selected = select_file(
+                "Select Patch File",
+                [("Patch files", "*.patch *.diff"), ("All files", "*.*")],
+            )
+        elif self.current_mode == "split":
+            selected = select_file("Select Bundled Source File", self._filetypes)
+        else:
+            selected = select_directory("Select Source Directory")
+        if selected:
+            self.source_var.set(selected)
+
+    def select_destination(self) -> None:
+        if self.current_mode in ("split", "patch"):
+            title = (
+                "Select Output Directory"
+                if self.current_mode == "split"
+                else "Select Target Directory"
+            )
+            selected = select_directory(title)
+        else:
+            selected = save_file_dialog("Save Bundled Output", self._filetypes)
+        if selected:
+            self.dest_var.set(selected)
+
+    # ------------------------------------------------------------------
+    # Operations
+
+    def start_operation(self) -> None:
+        if self.operation_running or not self.validate_inputs():
+            return
+
+        mode = self.current_mode
+        src = self.source_var.get().strip()
+        dst = self.dest_var.get().strip()
+        current_overwrite = self.overwrite_mode.get()
+        current_filters = [f.copy() for f in self.filter_rules]
+        source_files = list(self.mode_state["merge"]["source_files"])
+        active_extensions = [
+            ext for ext, var in self.extension_vars.items() if var.get()
+        ]
+        source_files_mode = self.source_files_mode.get()
+        self._operation_source = (
+            ";".join(source_files)
+            if mode == "merge" and source_files_mode
+            else src
+        )
+
+        self.operation_running = True
+        self.cancel_event.clear()
+        self.progress_var.set(0)
+        self.progress_label_var.set("0%")
+        self._set_controls_enabled(False)
+        _set_button_enabled(self.cancel_button, mode != "patch")
+        self._set_status("Starting operation…", "info")
+        self.progress_queue = Queue()
+
+        def progress_callback(current: int, total: int) -> None:
+            if self.cancel_event.is_set():
+                raise OperationCancelled()
+            self.progress_queue.put(("progress", current, total))
+
+        def worker() -> None:
+            try:
+                result = None
+                if mode == "split":
+                    split_source_code(
+                        src,
+                        dst,
+                        overwrite=current_overwrite,
+                        filters=current_filters,
+                        progress_callback=progress_callback,
+                    )
+                elif mode == "patch":
+                    apply_patch(src, dst, progress_callback=progress_callback)
+                elif source_files_mode:
+                    result = merge_source_files(
+                        source_files,
+                        dst,
+                        extensions=None,
+                        filters=None,
+                        progress_callback=progress_callback,
+                    )
+                else:
+                    result = merge_source_folder(
+                        src,
+                        dst,
+                        extensions=active_extensions,
+                        filters=current_filters,
+                        progress_callback=progress_callback,
+                    )
+                self.progress_queue.put(("done", mode, dst, result))
+            except OperationCancelled:
+                self.progress_queue.put(("cancelled",))
+            except Exception as error:  # noqa: BLE001
+                self.progress_queue.put(("error", error))
+
+        self.worker_thread = threading.Thread(target=worker, daemon=True)
+        self.worker_thread.start()
+        self.root.after(50, self._poll_operation)
+
+    def _poll_operation(self) -> None:
+        while True:
+            try:
+                message = self.progress_queue.get_nowait()
+            except Empty:
+                break
+
+            kind = message[0]
+            if kind == "progress":
+                _, current, total = message
+                self._update_progress(current, total)
+            elif kind == "done":
+                _, done_mode, done_dst, result = message
+                self._record_history(done_mode, self._operation_source, done_dst)
+                self._finish_operation()
+                if done_mode == "split":
+                    summary = f"Successfully split source code into:\n{done_dst}"
+                elif done_mode == "patch":
+                    summary = "Patch applied successfully."
+                else:
+                    summary = (
+                        f"Successfully bundled source code into:\n{done_dst}\n\n"
+                        f"Estimated Tokens: {result}"
+                    )
+                self._set_status("Operation completed.", "success")
+                self._show_completion("Operation Complete", summary, done_dst)
+                return
+            elif kind == "cancelled":
+                self._finish_operation()
+                self._set_status("Operation cancelled.", "warning")
+                GMessageBox.showwarning(
+                    "Cancelled", "The operation was cancelled.", parent=self.root
+                )
+                return
+            elif kind == "error":
+                _, error = message
+                self._finish_operation()
+                self._set_status("Operation failed.", "error")
+                GMessageBox.showerror("Operation Failed", str(error), parent=self.root)
+                return
+
+        if (self.worker_thread and self.worker_thread.is_alive()) or (
+            not self.progress_queue.empty()
+        ):
+            self.root.after(50, self._poll_operation)
+        elif self.operation_running:
+            self._finish_operation()
+            self._set_status("Operation finished.", "info")
+
+    def _finish_operation(self) -> None:
+        self.operation_running = False
+        self.cancel_event.clear()
+        self.progress_var.set(0)
+        self.progress_label_var.set("Idle")
+        self._set_controls_enabled(True)
+
+    def cancel_operation(self) -> None:
+        if not self.operation_running:
+            return
+        self.cancel_event.set()
+        _set_button_enabled(self.cancel_button, False)
+        self._set_status("Cancelling operation…", "warning")
+
+    def _record_history(self, mode: str, src: str, dst: str) -> None:
+        if not src or not dst:
+            return
+        source_hist, dest_hist = self._history_for_mode(mode)
+        if src in source_hist:
+            source_hist.remove(src)
+        source_hist.insert(0, src)
+        del source_hist[10:]
+        if dst in dest_hist:
+            dest_hist.remove(dst)
+        dest_hist.insert(0, dst)
+        del dest_hist[10:]
+
+    def _show_completion(self, title: str, message: str, output_path: str) -> None:
+        def copy_path() -> None:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(output_path)
+            self._set_status("Path copied to clipboard.", "success")
+
+        def open_folder() -> None:
+            _open_path(output_path)
+
+        GMessageBox._create_dialog(
+            title,
+            message,
+            parent=self.root,
+            buttons=[
+                ("Copy", "copy", False),
+                ("Open", "open", False),
+                ("OK", None, True),
+            ],
+            icon="information",
+            extra_actions={"copy": copy_path, "open": open_folder},
+        )
+
+    # ------------------------------------------------------------------
+    # Options, projects, menus, and shutdown
+
+    def show_options(self) -> None:
+        if self.operation_running:
+            return
+        dialog = OptionsDialog(self)
+        self.root.wait_window(dialog)
+
+    def on_options_applied(self) -> None:
+        self._update_summary()
+        self.validate_inputs()
+
+    def _add_recent_project(self, filename: str) -> None:
+        if filename in self.recent_projects:
+            self.recent_projects.remove(filename)
+        self.recent_projects.insert(0, filename)
+        del self.recent_projects[10:]
+
+    def _rebuild_recent_menu(self) -> None:
+        if self.recent_menu is None:
+            return
+        self.recent_menu.delete(0, tk.END)
+        existing = [path for path in self.recent_projects if os.path.exists(path)]
+        self.recent_projects = existing
+        if not existing:
+            self.recent_menu.add_command(
+                label="No recent projects", state="disabled"
+            )
+            return
+        for path in existing:
+            label = f"{os.path.basename(path)} — {os.path.dirname(path)}"
+            self.recent_menu.add_command(
+                label=label,
+                command=lambda p=path: self.open_project_file(p),
+            )
+        self.recent_menu.add_separator()
+        self.recent_menu.add_command(
+            label="Clear Recent", command=self.clear_recent_projects
+        )
+
+    def clear_recent_projects(self) -> None:
+        self.recent_projects.clear()
+        self._set_status("Recent projects cleared.", "info")
+
+    def clear_history(self) -> None:
+        for history in (
+            self.merge_source_history,
+            self.merge_dest_history,
+            self.split_source_history,
+            self.split_dest_history,
+            self.patch_source_history,
+            self.patch_dest_history,
+        ):
+            history.clear()
+        self.update_mode_ui()
+        self._set_status("History cleared.", "info")
+
+    def open_project(self) -> None:
+        filename = filedialog.askopenfilename(
+            parent=self.root,
+            title="Open Project File",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+        )
+        if filename:
+            self.open_project_file(filename)
+
+    def open_project_file(self, filename: str) -> None:
+        try:
+            with open(filename, "r", encoding="utf-8") as f:
+                project_config = json.load(f)
+            self._apply_project_config(project_config)
+        except Exception as e:  # noqa: BLE001
+            GMessageBox.showerror(
+                "Error", f"Failed to open project file:\n{e}", parent=self.root
+            )
+            return
+        self._add_recent_project(filename)
+        self._set_status("Project loaded.", "success")
+
+    def _apply_project_config(self, project_config: dict) -> None:
+        if not isinstance(project_config, dict):
+            raise TypeError("Project file does not contain a JSON object.")
+
+        if "extensions" in project_config:
+            for ext in DEFAULT_EXTENSIONS:
+                self.extension_vars[ext].set(
+                    bool(project_config["extensions"].get(ext, True))
+                )
+
+        if "filters" in project_config:
+            self.filter_rules = _dedupe_filter_rules(
+                [f.copy() for f in project_config["filters"]]
+            )
+
+        if "overwrite_mode" in project_config:
+            self.overwrite_mode.set(bool(project_config["overwrite_mode"]))
+        if "source_files_mode" in project_config:
+            self.source_files_mode.set(bool(project_config["source_files_mode"]))
+        if "source_files" in project_config and isinstance(
+            project_config["source_files"], list
+        ):
+            self.mode_state["merge"]["source_files"] = [
+                str(path) for path in project_config["source_files"]
+            ]
+
+        history_mapping = {
+            "merge_source_history": self.merge_source_history,
+            "merge_dest_history": self.merge_dest_history,
+            "split_source_history": self.split_source_history,
+            "split_dest_history": self.split_dest_history,
+            "patch_source_history": self.patch_source_history,
+            "patch_dest_history": self.patch_dest_history,
+        }
+        for key, target in history_mapping.items():
+            value = project_config.get(key)
+            if isinstance(value, list):
+                target[:] = [str(item) for item in value[:10]]
+
+        mode = project_config.get("operation_mode", self.current_mode)
+        if mode not in ("merge", "split", "patch"):
+            mode = "merge"
+
+        self.operation_mode.set(mode)
+        self.current_mode = mode
+
+        for mode_name in ("merge", "split", "patch"):
+            source_hist, dest_hist = self._history_for_mode(mode_name)
+            state = self.mode_state[mode_name]
+            state["source"] = source_hist[0] if source_hist else ""
+            state["destination"] = dest_hist[0] if dest_hist else ""
+
+        source_value = project_config.get("source")
+        dest_value = project_config.get("destination")
+        if not source_value:
+            source_value = next(
+                (
+                    hist[0]
+                    for hist in (
+                        self.merge_source_history,
+                        self.split_source_history,
+                        self.patch_source_history,
+                    )
+                    if hist
+                ),
+                "",
+            )
+        if not dest_value:
+            dest_value = next(
+                (
+                    hist[0]
+                    for hist in (
+                        self.merge_dest_history,
+                        self.split_dest_history,
+                        self.patch_dest_history,
+                    )
+                    if hist
+                ),
+                "",
+            )
+
+        state = self.mode_state[mode]
+        state["source"] = source_value or ""
+        state["destination"] = dest_value or ""
+        self.source_var.set(state["source"])
+        self.dest_var.set(state["destination"])
+        self.update_mode_ui()
+        self._update_summary()
+
+    def save_project(self) -> None:
+        filename = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Save Project File",
+            defaultextension="json",
+            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+        )
+        if not filename:
+            return
+        if not filename.lower().endswith(".json"):
+            filename += ".json"
+
+        try:
+            self._save_current_paths_to_mode_state()
+            project_config = {
+                "operation_mode": self.current_mode,
+                "source": self.source_var.get(),
+                "destination": self.dest_var.get(),
+                "source_files_mode": self.source_files_mode.get(),
+                "source_files": list(self.mode_state["merge"]["source_files"]),
+                "extensions": {
+                    ext: var.get() for ext, var in self.extension_vars.items()
+                },
+                "filters": [f.copy() for f in self.filter_rules],
+                "overwrite_mode": self.overwrite_mode.get(),
+                "merge_source_history": list(self.merge_source_history),
+                "merge_dest_history": list(self.merge_dest_history),
+                "split_source_history": list(self.split_source_history),
+                "split_dest_history": list(self.split_dest_history),
+                "patch_source_history": list(self.patch_source_history),
+                "patch_dest_history": list(self.patch_dest_history),
+            }
+            with open(filename, "w", encoding="utf-8") as f:
+                json.dump(project_config, f, indent=4)
+            self._add_recent_project(filename)
+            GMessageBox.showinfo(
+                "Success", "Project file saved successfully!", parent=self.root
+            )
+        except Exception as e:  # noqa: BLE001
+            GMessageBox.showerror(
+                "Error", f"Failed to save project file:\n{e}", parent=self.root
+            )
+
+    def show_about(self) -> None:
+        GMessageBox.showinfo(
+            "About",
+            f"Source Code Bundler\nVersion {VERSION}\n\n"
+            "Merge and split source code bundles.",
+            parent=self.root,
+        )
+
+    def show_format_guide(self) -> None:
+        GMessageBox.showinfo(
+            "Bundle Format Guide",
+            "\n".join(BUNDLE_HEADER_LINES),
+            parent=self.root,
+        )
+
+    def on_close(self) -> None:
+        self._save_current_paths_to_mode_state()
+        config = self.config
+        config["geometry"] = self.root.geometry()
+        config["extensions"] = {
+            ext: var.get() for ext, var in self.extension_vars.items()
+        }
+        config["overwrite_mode"] = self.overwrite_mode.get()
+        config["source_files_mode"] = self.source_files_mode.get()
+        config["merge_source_history"] = list(self.merge_source_history)
+        config["merge_dest_history"] = list(self.merge_dest_history)
+        config["split_source_history"] = list(self.split_source_history)
+        config["split_dest_history"] = list(self.split_dest_history)
+        config["patch_source_history"] = list(self.patch_source_history)
+        config["patch_dest_history"] = list(self.patch_dest_history)
+        config["filters"] = [f.copy() for f in self.filter_rules]
+        config["recent_projects"] = list(self.recent_projects)
+        save_config(config)
+        self.root.destroy()
+
+
+_ToplevelBase = tk.Toplevel if tk is not None else object
+
+
+class OptionsDialog(_ToplevelBase):
+    """Dialog for editing file extensions and filter rules."""
+
+    def __init__(self, parent: BundlerGUI) -> None:
+        super().__init__(parent.root)
+        self.parent = parent
+        self.title("Options")
+        self.transient(parent.root)
+        self.resizable(False, False)
+        self.configure(background=COLORS["canvas"])
+        self.local_extension_vars = {
+            ext: tk.BooleanVar(value=parent.extension_vars[ext].get())
+            for ext in DEFAULT_EXTENSIONS
+        }
+        self.local_filter_rules = _dedupe_filter_rules(
+            [f.copy() for f in parent.filter_rules]
+        )
+        self.local_filter_rules.sort(key=lambda x: x.get("rule", "").lower())
+        self.build_ui()
+        self.refresh_filter_tree()
+        self.grab_set()
+        center_dialog(parent.root, self)
+        self.protocol("WM_DELETE_WINDOW", self.cancel)
+
+    def build_ui(self) -> None:
+        main = ttk.Frame(self, style="App.TFrame", padding=16)
+        main.pack(fill=tk.BOTH, expand=True)
+        notebook = ttk.Notebook(main)
+        notebook.pack(fill=tk.BOTH, expand=True)
+
+        ext_tab = ttk.Frame(notebook, style="Surface.TFrame", padding=16)
+        notebook.add(ext_tab, text="Extensions")
+        ttk.Label(
+            ext_tab,
+            text="Include these file extensions in directory merges:",
+            style="Card.TLabel",
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        for index, ext in enumerate(DEFAULT_EXTENSIONS):
+            row = index // 2 + 1
+            col = index % 2
+            ttk.Checkbutton(
+                ext_tab,
+                text=ext,
+                variable=self.local_extension_vars[ext],
+            ).grid(row=row, column=col, sticky="w", padx=(0, 24), pady=4)
+        ext_tab.columnconfigure(0, weight=1)
+        ext_tab.columnconfigure(1, weight=1)
+
+        filters_tab = ttk.Frame(notebook, style="Surface.TFrame", padding=16)
+        notebook.add(filters_tab, text="Filters")
+        ttk.Label(
+            filters_tab,
+            text="Glob patterns to exclude (for example: *.log, node_modules).",
+            style="Muted.TLabel",
+        ).pack(anchor="w", pady=(0, 8))
+
+        toolbar = ttk.Frame(filters_tab, style="Surface.TFrame")
+        toolbar.pack(fill=tk.X, pady=(0, 8))
+        self.add_filter_button = ttk.Button(
+            toolbar,
+            text="Add",
+            command=self.add_filter,
+            cursor="hand2",
+            width=BUTTON_WIDTH,
+        )
+        self.add_filter_button.pack(side=tk.LEFT)
+        self.edit_filter_button = ttk.Button(
+            toolbar,
+            text="Edit",
+            command=self.edit_filter,
+            cursor="",
+            state="disabled",
+            width=BUTTON_WIDTH,
+        )
+        self.edit_filter_button.pack(side=tk.LEFT, padx=(8, 0))
+        self.remove_filter_button = ttk.Button(
+            toolbar,
+            text="Remove",
+            command=self.remove_filter,
+            cursor="",
+            state="disabled",
+            width=BUTTON_WIDTH,
+        )
+        self.remove_filter_button.pack(side=tk.LEFT, padx=(8, 0))
+        self.toggle_filter_button = ttk.Button(
+            toolbar,
+            text="Toggle",
+            command=self.toggle_selected_filter,
+            cursor="",
+            state="disabled",
+            width=BUTTON_WIDTH,
+        )
+        self.toggle_filter_button.pack(side=tk.LEFT, padx=(8, 0))
+
+        tree_frame = ttk.Frame(filters_tab, style="Surface.TFrame")
+        tree_frame.pack(fill=tk.BOTH, expand=True)
+        self.filter_tree = ttk.Treeview(
+            tree_frame,
+            columns=("check", "rule"),
+            show="headings",
+            selectmode="browse",
+            height=8,
+        )
+        self.filter_tree.heading("check", text="")
+        self.filter_tree.heading("rule", text="Filter Rule")
+        self.filter_tree.column("check", width=48, anchor="center", stretch=False)
+        self.filter_tree.column("rule", anchor="w", stretch=True)
+        self.filter_tree.tag_configure("inactive", foreground=COLORS["text_muted"])
+        scrollbar = ttk.Scrollbar(
+            tree_frame, orient="vertical", command=self.filter_tree.yview
+        )
+        self.filter_tree.configure(yscrollcommand=scrollbar.set)
+        self.filter_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.filter_tree.bind(
+            "<<TreeviewSelect>>", lambda _e: self.update_filter_buttons()
+        )
+        self.filter_tree.bind("<Button-1>", self.on_filter_click)
+        self.filter_tree.bind("<Double-1>", lambda _e: self.edit_filter())
+
+        self.context_menu = tk.Menu(self.filter_tree, tearoff=0)
+        self.context_menu.add_command(label="Add…", command=self.add_filter)
+        self.context_menu.add_command(label="Edit…", command=self.edit_filter)
+        self.context_menu.add_command(
+            label="Toggle", command=self.toggle_selected_filter
+        )
+        self.context_menu.add_command(label="Remove", command=self.remove_filter)
+        self.filter_tree.bind("<Button-3>", self.show_filter_context_menu)
+        self.filter_tree.bind("<Escape>", lambda _e: self.context_menu.unpost())
+
+        button_frame = ttk.Frame(main, style="App.TFrame")
+        button_frame.pack(fill=tk.X, pady=(12, 0))
+        ttk.Button(
+            button_frame,
+            text="Cancel",
+            command=self.cancel,
+            cursor="hand2",
+            width=BUTTON_WIDTH,
+        ).pack(side=tk.RIGHT)
+        ttk.Button(
+            button_frame,
+            text="Apply",
+            command=self.apply,
+            cursor="hand2",
+            width=BUTTON_WIDTH,
+        ).pack(side=tk.RIGHT, padx=(0, 8))
+        ttk.Button(
+            button_frame,
+            text="OK",
+            command=self.ok,
+            style="Accent.TButton",
+            cursor="hand2",
+            width=BUTTON_WIDTH,
+        ).pack(side=tk.RIGHT, padx=(0, 8))
+
+    # Filter helpers ----------------------------------------------------
+
+    def refresh_filter_tree(self, select_index: int | None = None) -> None:
+        self.local_filter_rules[:] = _dedupe_filter_rules(self.local_filter_rules)
+        self.local_filter_rules.sort(key=lambda x: x.get("rule", "").lower())
+        for item in self.filter_tree.get_children():
+            self.filter_tree.delete(item)
+        for rule in self.local_filter_rules:
+            active = bool(rule.get("active", True))
+            values = (get_checkbox_char(active), rule["rule"])
+            tags = () if active else ("inactive",)
+            self.filter_tree.insert("", "end", values=values, tags=tags)
+        if select_index is not None:
+            children = self.filter_tree.get_children()
+            if 0 <= select_index < len(children):
+                self.filter_tree.selection_set(children[select_index])
+                self.filter_tree.see(children[select_index])
+        self.update_filter_buttons()
+
+    def update_filter_buttons(self) -> None:
+        enabled = bool(self.filter_tree.selection())
+        for button in (
+            self.edit_filter_button,
+            self.remove_filter_button,
+            self.toggle_filter_button,
+        ):
+            _set_button_enabled(button, enabled)
+
+    def selected_filter_index(self) -> int | None:
+        selected = self.filter_tree.selection()
+        if not selected:
+            return None
+        return self.filter_tree.index(selected[0])
+
+    def on_filter_click(self, event: tk.Event) -> None:
+        region = self.filter_tree.identify_region(event.x, event.y)
+        if region != "cell":
+            return
+        if self.filter_tree.identify_column(event.x) != "#1":
+            return
+        item_id = self.filter_tree.identify_row(event.y)
+        if not item_id:
+            return
+        self.filter_tree.selection_set(item_id)
+        index = self.filter_tree.index(item_id)
+        if 0 <= index < len(self.local_filter_rules):
+            rule = self.local_filter_rules[index]
+            rule["active"] = not rule.get("active", True)
+            self.refresh_filter_tree(select_index=index)
+
+    def toggle_selected_filter(self) -> None:
+        index = self.selected_filter_index()
+        if index is None:
+            return
+        rule = self.local_filter_rules[index]
+        rule["active"] = not rule.get("active", True)
+        self.refresh_filter_tree(select_index=index)
+
+    def add_filter(self) -> None:
+        rule = _create_rule_input_dialog(
+            self,
+            "Insert Filter",
+            "Enter glob pattern (e.g., node_modules):",
+        )
+        if not rule:
+            return
+        normalized = rule.strip()
+        if any(
+            existing["rule"].lower() == normalized.lower()
+            for existing in self.local_filter_rules
+        ):
+            GMessageBox.showwarning(
+                "Duplicate Filter",
+                f"Filter rule already exists:\n{normalized}",
+                parent=self,
+            )
+            return
+        self.local_filter_rules.append({"rule": normalized, "active": True})
+        self.refresh_filter_tree()
+        new_index = next(
+            (
+                index
+                for index, existing in enumerate(self.local_filter_rules)
+                if existing["rule"].lower() == normalized.lower()
+            ),
+            None,
+        )
+        if new_index is not None:
+            self.refresh_filter_tree(select_index=new_index)
+
+    def edit_filter(self) -> None:
+        index = self.selected_filter_index()
+        if index is None:
+            return
+        old_rule = self.local_filter_rules[index]["rule"]
+        new_rule = _create_rule_input_dialog(
+            self, "Edit Filter", "Edit filter rule:", old_rule
+        )
+        if not new_rule:
+            return
+        normalized = new_rule.strip()
+        if any(
+            i != index and existing["rule"].lower() == normalized.lower()
+            for i, existing in enumerate(self.local_filter_rules)
+        ):
+            GMessageBox.showwarning(
+                "Duplicate Filter",
+                f"Filter rule already exists:\n{normalized}",
+                parent=self,
+            )
+            return
+        self.local_filter_rules[index]["rule"] = normalized
+        self.refresh_filter_tree()
+        new_index = next(
+            (
+                i
+                for i, existing in enumerate(self.local_filter_rules)
+                if existing["rule"].lower() == normalized.lower()
+            ),
+            None,
+        )
+        if new_index is not None:
+            self.refresh_filter_tree(select_index=new_index)
+
+    def remove_filter(self) -> None:
+        index = self.selected_filter_index()
+        if index is None:
+            return
+        del self.local_filter_rules[index]
+        self.refresh_filter_tree()
+
+    def show_filter_context_menu(self, event: tk.Event) -> None:
+        item_id = self.filter_tree.identify_row(event.y)
+        if item_id:
+            self.filter_tree.selection_set(item_id)
+        self.update_filter_buttons()
+        state = "normal" if item_id else "disabled"
+        for label in ("Edit…", "Toggle", "Remove"):
+            self.context_menu.entryconfig(label, state=state)
+        self.context_menu.post(event.x_root, event.y_root)
+
+    # Dialog actions ----------------------------------------------------
+
+    def apply(self) -> None:
+        for ext in DEFAULT_EXTENSIONS:
+            self.parent.extension_vars[ext].set(self.local_extension_vars[ext].get())
+        self.parent.filter_rules = [rule.copy() for rule in self.local_filter_rules]
+        self.parent.on_options_applied()
+
+    def ok(self) -> None:
+        self.apply()
+        self.destroy()
+
+    def cancel(self) -> None:
+        self.destroy()
 
 
 def run_gui() -> int:
@@ -1633,867 +3316,10 @@ def run_gui() -> int:
         )
         return 1
 
+    enable_dpi_awareness()
     root = tk.Tk()
-    root.title("Source Code Bundler")
-
-    window_width = 600
-    window_height = 360
-
     config = load_config()
-    if "geometry" in config:
-        root.geometry(config["geometry"])
-    else:
-        screen_width = root.winfo_screenwidth()
-        screen_height = root.winfo_screenheight()
-        center_x = screen_width // 2 - window_width // 2
-        center_y = screen_height // 2 - window_height // 2
-        root.geometry(f"{window_width}x{window_height}+{center_x}+{center_y}")
-
-    root.minsize(window_width, window_height)
-
-    style = ttk.Style()
-    available_themes = style.theme_names()
-    if "clam" in available_themes:
-        style.theme_use("clam")
-    elif (
-        "vista" in available_themes and root.tk.call("tk", "windowingsystem") == "win32"
-    ):
-        style.theme_use("vista")
-
-    style.configure("TNotebook.Tab", width=15, anchor="center")
-    style.configure("Horizontal.TProgressbar", background="#4caf50")
-
-    filetypes_list = [(f"{ext} files", f"*{ext}") for ext in DEFAULT_EXTENSIONS]
-    filetypes_list.extend([("Text files", "*.txt"), ("All files", "*.*")])
-
-    source_var = tk.StringVar()
-    dest_var = tk.StringVar()
-    operation_mode = tk.StringVar(value="merge")
-    last_mode = "merge"
-    overwrite_mode = tk.BooleanVar(value=config.get("overwrite_mode", False))
-    source_files_mode = tk.BooleanVar(value=config.get("source_files_mode", False))
-    progress_var = tk.DoubleVar()
-    extensions_config = config.get("extensions", {})
-    extension_vars = {
-        ext: tk.BooleanVar(value=extensions_config.get(ext, True))
-        for ext in DEFAULT_EXTENSIONS
-    }
-
-    merge_source_history = config.get("merge_source_history", [])
-    merge_dest_history = config.get("merge_dest_history", [])
-    split_source_history = config.get("split_source_history", [])
-    split_dest_history = config.get("split_dest_history", [])
-    patch_source_history = config.get("patch_source_history", [])
-    patch_dest_history = config.get("patch_dest_history", [])
-    filter_rules = config.get("filters", [])
-
-    def select_source() -> None:
-        """Opens file dialog for source selection based on current mode."""
-        mode = operation_mode.get()
-        if mode == "patch":
-            selected = select_file(
-                "Select Patch File",
-                [("Patch files", "*.patch *.diff"), ("All files", "*.*")],
-            )
-        elif mode == "split":
-            selected = select_file(
-                "Select Bundled Source File",
-                filetypes_list,
-            )
-        elif mode == "merge" and source_files_mode.get():
-            # Multiple file selection for Source Files Mode
-            selected_files = select_files(
-                "Select Source Files",
-                filetypes_list,
-            )
-            if selected_files:
-                # Get current files and append new ones
-                current_files = source_var.get().split(";") if source_var.get() else []
-                # Filter out empty strings and remove duplicates
-                new_files = [f for f in selected_files if f.strip()]
-                combined_files = current_files + new_files
-                # Remove duplicates while preserving order
-                seen = set()
-                unique_files = []
-                for f in combined_files:
-                    if f not in seen:
-                        seen.add(f)
-                        unique_files.append(f)
-                # Join multiple files with a separator
-                selected = ";".join(unique_files)
-            else:
-                selected = ""
-        else:
-            selected = select_directory("Select Source Directory")
-
-        if selected:
-            source_var.set(selected)
-
-    def select_destination() -> None:
-        """Opens file dialog for destination selection based on current mode."""
-        mode = operation_mode.get()
-        if mode == "split" or mode == "patch":
-            selected = select_directory(
-                "Select Output Directory"
-                if mode == "split"
-                else "Select Target Directory"
-            )
-        else:
-            selected = save_file_dialog("Save Bundled Output", filetypes_list)
-
-        if selected:
-            dest_var.set(selected)
-
-    def show_options() -> None:
-        """Opens a dialog to select file extensions and filters."""
-        dialog = tk.Toplevel(root)
-        dialog.title("Options")
-        dialog.geometry("450x400")
-        dialog.minsize(450, 350)
-
-        # Create local copies of extension states
-        local_extension_vars = {
-            ext: extension_vars[ext].get() for ext in DEFAULT_EXTENSIONS
-        }
-
-        # Create local copy of filter rules
-        local_filter_rules = [f.copy() for f in filter_rules]
-
-        notebook = ttk.Notebook(dialog)
-        notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-
-        # Tab 1: Extensions
-        extensions_tab = ttk.Frame(notebook)
-        notebook.add(extensions_tab, text="Extensions")
-
-        ttk.Label(extensions_tab, text="Include Extensions:").pack(pady=10)
-
-        list_frame = ttk.Frame(extensions_tab)
-        list_frame.pack(fill=tk.BOTH, expand=True, padx=10)
-
-        tree = ttk.Treeview(list_frame, show="tree", selectmode="none")
-        scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=tree.yview)
-        tree.configure(yscrollcommand=scrollbar.set)
-
-        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-
-        for ext in DEFAULT_EXTENSIONS:
-            is_checked = local_extension_vars[ext]
-            insert_checkbox_item(tree, ext, (ext,), is_checked)
-
-        def toggle_checkbox_local(event: tk.Event) -> None:
-            """Toggle the checkbox state for the selected extension in local state."""
-            item_id = tree.identify_row(event.y)
-            if not item_id:
-                return
-
-            ext = tree.item(item_id, "values")[0]
-            current_val = local_extension_vars[ext]
-            new_val = not current_val
-            local_extension_vars[ext] = new_val
-
-            char = get_checkbox_char(new_val)
-            tree.item(item_id, text=f" {char} {ext}")
-
-        tree.bind("<Button-1>", toggle_checkbox_local)
-
-        # Tab 2: Filters
-        filters_tab = ttk.Frame(notebook)
-        notebook.add(filters_tab, text="Filters")
-
-        filter_frame = ttk.Frame(filters_tab)
-        filter_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        filter_frame.rowconfigure(0, weight=1)
-        filter_frame.columnconfigure(0, weight=1)
-
-        filter_tree = ttk.Treeview(
-            filter_frame, columns=("check", "rule"), show="headings"
-        )
-        filter_tree.heading("check", text="")
-        filter_tree.column("check", width=40, anchor="center", stretch=False)
-
-        filter_tree.heading("rule", text="Filter Rule")
-        filter_tree.column("rule", anchor="w", stretch=True)
-
-        filter_tree.grid(row=0, column=0, sticky=tk.NSEW)
-
-        scrollbar = ttk.Scrollbar(filter_frame, command=filter_tree.yview)
-        scrollbar.grid(row=0, column=1, sticky=tk.NS)
-        filter_tree.config(yscrollcommand=scrollbar.set)
-
-        def refresh_filter_tree(selected_index: int | None = None) -> None:
-            """Rebuilds the filter tree from the local filter rules."""
-            for item in filter_tree.get_children():
-                filter_tree.delete(item)
-            for f in local_filter_rules:
-                char = get_checkbox_char(f.get("active", True))
-                filter_tree.insert("", "end", values=(char, f["rule"]))
-            if selected_index is not None:
-                children = filter_tree.get_children()
-                if 0 <= selected_index < len(children):
-                    filter_tree.selection_set(children[selected_index])
-
-        def selected_filter_index() -> int | None:
-            selected = filter_tree.selection()
-            if not selected:
-                return None
-            return filter_tree.index(selected[0])
-
-        def toggle_filter(event):
-            """Toggles the active state of a filter rule on click in local state."""
-            item_id = filter_tree.identify_row(event.y)
-            if not item_id:
-                return
-            index = filter_tree.index(item_id)
-            if not 0 <= index < len(local_filter_rules):
-                return
-            new_state = not local_filter_rules[index].get("active", True)
-            local_filter_rules[index]["active"] = new_state
-            filter_tree.item(
-                item_id,
-                values=(
-                    get_checkbox_char(new_state),
-                    local_filter_rules[index]["rule"],
-                ),
-            )
-
-        filter_tree.bind("<Button-1>", toggle_filter)
-
-        def insert_filter():
-            """Opens dialog to add a new filter rule."""
-            rule = _create_rule_input_dialog(
-                dialog, "Insert Filter", "Enter filter rule (e.g., node_modules):"
-            )
-            if not rule:
-                return
-            normalized = rule.strip()
-            if any(
-                f["rule"].lower() == normalized.lower() for f in local_filter_rules
-            ):
-                GMessageBox.showwarning(
-                    "Duplicate Filter",
-                    f"Filter rule already exists:\n{normalized}",
-                    parent=dialog,
-                )
-                return
-            local_filter_rules.append({"rule": normalized, "active": True})
-            local_filter_rules.sort(key=lambda x: x.get("rule", "").lower())
-            refresh_filter_tree()
-
-        def edit_filter():
-            """Opens dialog to edit the selected filter rule."""
-            index = selected_filter_index()
-            if index is None:
-                return
-            old_rule = local_filter_rules[index]["rule"]
-            new_rule = _create_rule_input_dialog(
-                dialog, "Edit Filter", "Edit filter rule:", old_rule
-            )
-            if not new_rule:
-                return
-            normalized = new_rule.strip()
-            if any(
-                i != index and f["rule"].lower() == normalized.lower()
-                for i, f in enumerate(local_filter_rules)
-            ):
-                GMessageBox.showwarning(
-                    "Duplicate Filter",
-                    f"Filter rule already exists:\n{normalized}",
-                    parent=dialog,
-                )
-                return
-            local_filter_rules[index]["rule"] = normalized
-            local_filter_rules.sort(key=lambda x: x.get("rule", "").lower())
-            refresh_filter_tree()
-
-        def remove_filter():
-            """Removes the selected filter rule."""
-            index = selected_filter_index()
-            if index is None:
-                return
-            del local_filter_rules[index]
-            refresh_filter_tree()
-
-        context_menu = tk.Menu(filter_tree, tearoff=0)
-        context_menu.add_command(label="Insert", command=insert_filter)
-        context_menu.add_command(label="Remove", command=remove_filter)
-        context_menu.add_command(label="Edit", command=edit_filter)
-
-        def show_context_menu(event):
-            """Displays the context menu for filter rules."""
-            item = filter_tree.identify_row(event.y)
-            if item:
-                filter_tree.selection_set(item)
-                context_menu.entryconfig("Remove", state="normal")
-                context_menu.entryconfig("Edit", state="normal")
-            else:
-                context_menu.entryconfig("Remove", state="disabled")
-                context_menu.entryconfig("Edit", state="disabled")
-            context_menu.post(event.x_root, event.y_root)
-
-        filter_tree.bind("<Button-3>", show_context_menu)
-        filter_tree.bind("<Escape>", lambda e: context_menu.unpost())
-
-        local_filter_rules[:] = _dedupe_filter_rules(local_filter_rules)
-        local_filter_rules.sort(key=lambda x: x.get("rule", "").lower())
-        refresh_filter_tree()
-
-        def open_project_file():
-            """Opens a JSON project file and loads its settings."""
-            filename = filedialog.askopenfilename(
-                parent=dialog,
-                title="Open Project File",
-                filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
-            )
-            if not filename:
-                return
-            try:
-                with open(filename, "r", encoding="utf-8") as f:
-                    project_config = json.load(f)
-
-                if "extensions" in project_config:
-                    for ext in DEFAULT_EXTENSIONS:
-                        local_extension_vars[ext] = project_config["extensions"].get(
-                            ext, True
-                        )
-
-                if "filters" in project_config:
-                    local_filter_rules.clear()
-                    local_filter_rules.extend(
-                        [f.copy() for f in project_config["filters"]]
-                    )
-                    local_filter_rules[:] = _dedupe_filter_rules(local_filter_rules)
-
-                if "overwrite_mode" in project_config:
-                    overwrite_mode.set(project_config["overwrite_mode"])
-
-                if "source_files_mode" in project_config:
-                    source_files_mode.set(bool(project_config["source_files_mode"]))
-
-                history_mapping = {
-                    "merge_source_history": merge_source_history,
-                    "merge_dest_history": merge_dest_history,
-                    "split_source_history": split_source_history,
-                    "split_dest_history": split_dest_history,
-                    "patch_source_history": patch_source_history,
-                    "patch_dest_history": patch_dest_history,
-                }
-                for key, target in history_mapping.items():
-                    value = project_config.get(key)
-                    if isinstance(value, list):
-                        target[:] = [str(item) for item in value[:10]]
-
-                mode = project_config.get("operation_mode", operation_mode.get())
-                if mode not in ("merge", "split", "patch"):
-                    mode = "merge"
-                set_mode_without_swap(mode)
-
-                source_value = project_config.get("source")
-                dest_value = project_config.get("destination")
-                if not source_value:
-                    source_value = next(
-                        (
-                            hist[0]
-                            for hist in (
-                                merge_source_history,
-                                split_source_history,
-                                patch_source_history,
-                            )
-                            if hist
-                        ),
-                        "",
-                    )
-                if not dest_value:
-                    dest_value = next(
-                        (
-                            hist[0]
-                            for hist in (
-                                merge_dest_history,
-                                split_dest_history,
-                                patch_dest_history,
-                            )
-                            if hist
-                        ),
-                        "",
-                    )
-                source_var.set(source_value or "")
-                dest_var.set(dest_value or "")
-
-                for item in tree.get_children():
-                    tree.delete(item)
-                for ext in DEFAULT_EXTENSIONS:
-                    is_checked = local_extension_vars[ext]
-                    insert_checkbox_item(tree, ext, (ext,), is_checked)
-
-                local_filter_rules.sort(key=lambda x: x.get("rule", "").lower())
-                refresh_filter_tree()
-
-            except Exception as e:  # noqa: BLE001
-                GMessageBox.showerror(
-                    "Error", f"Failed to open project file:\n{e}", parent=dialog
-                )
-
-        def save_project_file():
-            """Saves current settings to a JSON project file."""
-            filename = filedialog.asksaveasfilename(
-                parent=dialog,
-                title="Save Project File",
-                defaultextension="json",
-                filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
-            )
-            if not filename:
-                return
-            if not filename.lower().endswith(".json"):
-                filename += ".json"
-
-            try:
-                project_config = {
-                    "operation_mode": operation_mode.get(),
-                    "source": source_var.get(),
-                    "destination": dest_var.get(),
-                    "source_files_mode": source_files_mode.get(),
-                    "extensions": {
-                        ext: local_extension_vars[ext] for ext in DEFAULT_EXTENSIONS
-                    },
-                    "filters": [f.copy() for f in local_filter_rules],
-                    "overwrite_mode": overwrite_mode.get(),
-                    "merge_source_history": list(merge_source_history),
-                    "merge_dest_history": list(merge_dest_history),
-                    "split_source_history": list(split_source_history),
-                    "split_dest_history": list(split_dest_history),
-                    "patch_source_history": list(patch_source_history),
-                    "patch_dest_history": list(patch_dest_history),
-                }
-
-                with open(filename, "w", encoding="utf-8") as f:
-                    json.dump(project_config, f, indent=4)
-
-                GMessageBox.showinfo(
-                    "Success", "Project file saved successfully!", parent=dialog
-                )
-            except Exception as e:  # noqa: BLE001
-                GMessageBox.showerror(
-                    "Error", f"Failed to save project file:\n{e}", parent=dialog
-                )
-
-        def apply_options():
-            """Saves changes to global state and closes the options dialog."""
-            # Update global extension vars
-            for ext in DEFAULT_EXTENSIONS:
-                extension_vars[ext].set(local_extension_vars[ext])
-
-            # Update global filter rules
-            filter_rules.clear()
-            filter_rules.extend(local_filter_rules)
-            dialog.destroy()
-
-        def cancel_options():
-            """Closes the options dialog without saving changes."""
-            dialog.destroy()
-
-        dialog.protocol("WM_DELETE_WINDOW", cancel_options)
-
-        # Open, Save, Apply, and Cancel buttons
-        button_frame = ttk.Frame(dialog)
-        button_frame.pack(pady=(10, 20))
-
-        create_styled_button(button_frame, "Open", open_project_file).pack(
-            side=tk.LEFT, padx=5
-        )
-
-        create_styled_button(button_frame, "Save", save_project_file).pack(
-            side=tk.LEFT, padx=5
-        )
-
-        create_styled_button(button_frame, "Apply", apply_options).pack(
-            side=tk.LEFT, padx=5
-        )
-
-        create_styled_button(button_frame, "Cancel", cancel_options).pack(
-            side=tk.LEFT, padx=5
-        )
-
-        # Center dialog
-        center_dialog(root, dialog)
-
-    def run_operation() -> None:
-        """Executes merge, split, or patch operation based on current mode."""
-        src = source_var.get()
-        dst = dest_var.get()
-        mode = operation_mode.get()
-
-        if not src or not dst:
-            GMessageBox.showwarning(
-                "Missing Information",
-                "Please specify both source and destination paths.",
-            )
-            return
-
-        current_overwrite = overwrite_mode.get()
-        current_source_files_mode = source_files_mode.get()
-        current_filters = [f.copy() for f in filter_rules]
-
-        if mode == "split":
-            src_path = Path(src)
-            if not src_path.exists():
-                GMessageBox.showerror(
-                    "Invalid Source", f"Source path does not exist:\n{src}"
-                )
-                return
-            if not src_path.is_file():
-                GMessageBox.showerror(
-                    "Invalid Source", "Source must be a file in split mode."
-                )
-                return
-        elif mode == "patch":
-            src_path = Path(src)
-            if not src_path.exists():
-                GMessageBox.showerror(
-                    "Invalid Source", f"Source path does not exist:\n{src}"
-                )
-                return
-            if not src_path.is_file():
-                GMessageBox.showerror(
-                    "Invalid Source", "Source must be a patch file."
-                )
-                return
-        else:
-            if current_source_files_mode:
-                source_files = src.split(";")
-                invalid_files = []
-                for file_path in source_files:
-                    if not file_path.strip():
-                        continue
-                    path = Path(file_path.strip())
-                    if not path.is_file():
-                        invalid_files.append(file_path.strip())
-
-                if invalid_files:
-                    GMessageBox.showerror(
-                        "Invalid Source",
-                        "The following files do not exist:\n"
-                        + "\n".join(invalid_files),
-                    )
-                    return
-            else:
-                src_path = Path(src)
-                if not src_path.exists():
-                    GMessageBox.showerror(
-                        "Invalid Source", f"Source path does not exist:\n{src}"
-                    )
-                    return
-                if not src_path.is_dir():
-                    GMessageBox.showerror(
-                        "Invalid Source",
-                        "Source must be a directory in merge mode.",
-                    )
-                    return
-
-            dst_path = Path(dst)
-            if dst_path.exists() and not GMessageBox.askyesno(
-                "Confirm Overwrite",
-                f"The file '{dst_path.name}' already exists.\n\nDo you want to overwrite it?",
-                root,
-                "warning",
-            ):
-                return
-
-        active_extensions = (
-            [ext for ext, var in extension_vars.items() if var.get()]
-            if mode == "merge" and not current_source_files_mode
-            else []
-        )
-
-        progress_var.set(0)
-        execute_button.config(state="disabled")
-        progress_queue: Queue = Queue()
-
-        def progress_callback(current: int, total: int) -> None:
-            progress_queue.put(("progress", current, total))
-
-        def worker() -> None:
-            try:
-                result = None
-                if mode == "split":
-                    split_source_code(
-                        src,
-                        dst,
-                        overwrite=current_overwrite,
-                        filters=current_filters,
-                        progress_callback=progress_callback,
-                    )
-                elif mode == "patch":
-                    apply_patch(
-                        src,
-                        dst,
-                        progress_callback=progress_callback,
-                    )
-                elif current_source_files_mode:
-                    result = merge_source_files(
-                        src.split(";"),
-                        dst,
-                        extensions=None,
-                        filters=None,
-                        progress_callback=progress_callback,
-                    )
-                else:
-                    result = merge_source_folder(
-                        src,
-                        dst,
-                        extensions=active_extensions,
-                        filters=current_filters,
-                        progress_callback=progress_callback,
-                    )
-                progress_queue.put(("done", mode, dst, result))
-            except Exception as error:  # noqa: BLE001
-                progress_queue.put(("error", error))
-
-        def poll_progress() -> None:
-            while True:
-                try:
-                    message = progress_queue.get_nowait()
-                except Empty:
-                    break
-                kind = message[0]
-                if kind == "progress":
-                    _, current, total = message
-                    update_progress(current, total, progress_var, root)
-                elif kind == "done":
-                    _, done_mode, done_dst, result = message
-                    execute_button.config(state="normal")
-                    progress_var.set(0)
-                    update_history(
-                        src,
-                        dst,
-                        operation_mode,
-                        source_entry,
-                        destination_entry,
-                        merge_source_history,
-                        merge_dest_history,
-                        split_source_history,
-                        split_dest_history,
-                        patch_source_history,
-                        patch_dest_history,
-                    )
-                    if done_mode == "split":
-                        GMessageBox.showinfo(
-                            "Operation Complete",
-                            f"Successfully split source code into:\n{done_dst}",
-                        )
-                    elif done_mode == "patch":
-                        GMessageBox.showinfo(
-                            "Operation Complete", "Patch applied successfully."
-                        )
-                    else:
-                        GMessageBox.showinfo(
-                            "Operation Complete",
-                            f"Successfully bundled source code into:\n{done_dst}\n\nEstimated Tokens: {result}",
-                        )
-                    return
-                elif kind == "error":
-                    _, error = message
-                    execute_button.config(state="normal")
-                    progress_var.set(0)
-                    GMessageBox.showerror("Operation Failed", str(error))
-                    return
-
-            if worker_thread.is_alive() or not progress_queue.empty():
-                root.after(50, poll_progress)
-            else:
-                execute_button.config(state="normal")
-                progress_var.set(0)
-
-        worker_thread = threading.Thread(target=worker, daemon=True)
-        worker_thread.start()
-        root.after(50, poll_progress)
-
-    def update_source_label() -> None:
-        """Updates source label based on operation mode and source files mode."""
-        mode = operation_mode.get()
-        if mode == "merge" and source_files_mode.get():
-            source_label.config(text="Source Files:")
-        elif mode == "split":
-            source_label.config(text="Source File:")
-        elif mode == "patch":
-            source_label.config(text="Patch File:")
-        else:
-            source_label.config(text="Source Directory:")
-
-    def toggle_source_files_mode() -> None:
-        """Handles Source Files Mode checkbox toggle."""
-        update_source_label()
-
-    def apply_mode_ui(mode: str) -> None:
-        """Updates labels and widget states for the selected mode."""
-        if mode == "split":
-            destination_label.config(text="Output Directory:")
-            source_entry["values"] = split_source_history
-            destination_entry["values"] = split_dest_history
-            overwrite_check.config(state="normal")
-            source_files_check.config(state="disabled")
-        elif mode == "patch":
-            destination_label.config(text="Target Directory:")
-            source_entry["values"] = patch_source_history
-            destination_entry["values"] = patch_dest_history
-            overwrite_check.config(state="disabled")
-            source_files_check.config(state="disabled")
-        else:
-            destination_label.config(text="Output File:")
-            source_entry["values"] = merge_source_history
-            destination_entry["values"] = merge_dest_history
-            overwrite_check.config(state="disabled")
-            source_files_check.config(state="normal")
-
-        update_source_label()
-
-    def set_mode_without_swap(mode: str) -> None:
-        """Sets operation mode and refreshes UI without swapping paths."""
-        nonlocal last_mode
-        operation_mode.set(mode)
-        last_mode = mode
-        apply_mode_ui(mode)
-
-    def toggle_operation_mode() -> None:
-        """Updates UI labels when operation mode changes."""
-        nonlocal last_mode
-        mode = operation_mode.get()
-
-        if (last_mode == "merge" and mode == "split") or (
-            last_mode == "split" and mode == "merge"
-        ):
-            src_val = source_var.get()
-            dst_val = dest_var.get()
-            source_var.set(dst_val)
-            dest_var.set(src_val)
-
-        last_mode = mode
-        apply_mode_ui(mode)
-
-    # Main GUI Layout
-    main_frame = ttk.Frame(root, padding=10)
-    main_frame.pack(fill=tk.BOTH, expand=True)
-
-    # First frame: Inputs
-    input_frame = ttk.LabelFrame(main_frame, text="Configuration", padding=10)
-    input_frame.pack(fill=tk.BOTH, expand=True)
-    input_frame.columnconfigure(1, weight=1)
-
-    source_label = ttk.Label(
-        input_frame, text="Source Directory:", width=15, anchor="e"
-    )
-    source_label.grid(row=0, column=0, sticky=tk.E, pady=5)
-
-    source_entry = ttk.Combobox(
-        input_frame, textvariable=source_var, values=merge_source_history
-    )
-    source_entry.grid(row=0, column=1, sticky=tk.W + tk.E, padx=5)
-
-    source_button = create_styled_button(input_frame, "Browse", select_source)
-    source_button.grid(row=0, column=2, padx=5, pady=5)
-
-    destination_label = ttk.Label(
-        input_frame, text="Output File:", width=15, anchor="e"
-    )
-    destination_label.grid(row=1, column=0, sticky=tk.E, pady=5)
-
-    destination_entry = ttk.Combobox(
-        input_frame, textvariable=dest_var, values=merge_dest_history
-    )
-    destination_entry.grid(row=1, column=1, sticky=tk.W + tk.E, padx=5)
-
-    destination_button = create_styled_button(
-        input_frame, "Save As", select_destination
-    )
-    destination_button.grid(row=1, column=2, padx=5, pady=5)
-
-    mode_frame = ttk.Frame(input_frame)
-    mode_frame.grid(row=2, column=0, columnspan=2, sticky=tk.W, pady=10)
-
-    ttk.Radiobutton(
-        mode_frame,
-        text="Merge Mode",
-        variable=operation_mode,
-        value="merge",
-        command=toggle_operation_mode,
-    ).pack(side=tk.LEFT, padx=(0, 10))
-
-    ttk.Radiobutton(
-        mode_frame,
-        text="Split Mode",
-        variable=operation_mode,
-        value="split",
-        command=toggle_operation_mode,
-    ).pack(side=tk.LEFT, padx=(0, 10))
-
-    ttk.Radiobutton(
-        mode_frame,
-        text="Patch Mode",
-        variable=operation_mode,
-        value="patch",
-        command=toggle_operation_mode,
-    ).pack(side=tk.LEFT)
-
-    source_files_check = ttk.Checkbutton(
-        input_frame,
-        text="Source Files Mode",
-        variable=source_files_mode,
-        state="normal",
-        command=toggle_source_files_mode,
-    )
-    source_files_check.grid(row=3, column=0, columnspan=2, sticky=tk.W, pady=(0, 5))
-
-    overwrite_check = ttk.Checkbutton(
-        input_frame,
-        text="Overwrite Mode",
-        variable=overwrite_mode,
-        state="disabled",
-    )
-    overwrite_check.grid(row=4, column=0, columnspan=2, sticky=tk.W, pady=(0, 10))
-
-    # Second frame: Actions
-    action_frame = ttk.Frame(main_frame)
-    action_frame.pack(fill=tk.BOTH, expand=True)
-    action_frame.grid_propagate(True)
-    action_frame.columnconfigure(0, weight=1)
-    action_frame.rowconfigure(1, weight=1)
-
-    progress_bar = ttk.Progressbar(action_frame, variable=progress_var, maximum=100)
-    progress_bar.grid(row=0, column=0, sticky="ew", pady=(10, 5))
-
-    def on_closing() -> None:
-        """Saves configuration and closes the application."""
-        config["geometry"] = root.geometry()
-        config["extensions"] = {ext: var.get() for ext, var in extension_vars.items()}
-        config["overwrite_mode"] = overwrite_mode.get()
-        config["source_files_mode"] = source_files_mode.get()
-        config["merge_source_history"] = merge_source_history
-        config["merge_dest_history"] = merge_dest_history
-        config["split_source_history"] = split_source_history
-        config["split_dest_history"] = split_dest_history
-        config["patch_source_history"] = patch_source_history
-        config["patch_dest_history"] = patch_dest_history
-        config["filters"] = filter_rules
-        save_config(config)
-        root.destroy()
-
-    button_frame = ttk.Frame(action_frame)
-    button_frame.grid(row=1, column=0, pady=10, sticky="s")
-
-    options_button = create_styled_button(button_frame, "Options", show_options)
-    options_button.pack(side=tk.LEFT, padx=5)
-
-    execute_button = create_styled_button(button_frame, "Execute", run_operation)
-    execute_button.pack(side=tk.LEFT, padx=5)
-
-    exit_button = create_styled_button(button_frame, "Exit", on_closing)
-    exit_button.pack(side=tk.LEFT, padx=5)
-
-    root.protocol("WM_DELETE_WINDOW", on_closing)
-
-    # Initialize source label based on current mode and checkbox state
-    update_source_label()
-
+    BundlerGUI(root, config)
     root.mainloop()
     return 0
 
