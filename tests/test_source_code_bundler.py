@@ -10,6 +10,7 @@ License: MIT
 Version: 1.1
 """
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -284,24 +285,23 @@ class TestSourceCodeBundler(unittest.TestCase):
 
         for line in lines:
             line = line.strip()
-            if marker in line:
-                if ".css" in line:
-                    # CSS markers must be proper CSS comments
-                    self.assertTrue(
-                        line.startswith("/*") and line.endswith("*/"),
-                        f"CSS marker '{line}' should start with /* and end with */",
-                    )
-                    # Ensure valid CSS comment (not nested)
-                    self.assertEqual(
-                        line.count("/*"),
-                        1,
-                        f"CSS marker '{line}' should have exactly one /*",
-                    )
-                    self.assertEqual(
-                        line.count("*/"),
-                        1,
-                        f"CSS marker '{line}' should have exactly one */",
-                    )
+            if marker in line and ".css" in line:
+                # CSS markers must be proper CSS comments
+                self.assertTrue(
+                    line.startswith("/*") and line.endswith("*/"),
+                    f"CSS marker '{line}' should start with /* and end with */",
+                )
+                # Ensure valid CSS comment (not nested)
+                self.assertEqual(
+                    line.count("/*"),
+                    1,
+                    f"CSS marker '{line}' should have exactly one /*",
+                )
+                self.assertEqual(
+                    line.count("*/"),
+                    1,
+                    f"CSS marker '{line}' should have exactly one */",
+                )
 
     def test_mixed_file_types_comment_syntax(self):
         """Test different file types get correct comment syntax."""
@@ -593,10 +593,8 @@ class TestSourceCodeBundler(unittest.TestCase):
             self.skipTest("Cannot change file permissions in test environment")
         finally:
             if original_permissions is not None:
-                try:
+                with contextlib.suppress(OSError):
                     os.chmod(problematic_file, original_permissions)
-                except Exception:
-                    pass
 
     def test_error_handling_in_split_function(self):
         """Test error handling when splitting corrupted bundle."""
@@ -811,7 +809,7 @@ class TestSourceCodeBundler(unittest.TestCase):
         source_code_bundler.split_source_code(self.bundle_file, self.output_dir)
 
         src_dirname = os.path.basename(self.src_dir)
-        for filename in test_files.keys():
+        for filename in test_files:
             restored_path = os.path.join(self.output_dir, src_dirname, filename)
             self.assertTrue(
                 os.path.exists(restored_path),
@@ -947,7 +945,7 @@ class TestSourceCodeBundler(unittest.TestCase):
         source_code_bundler.split_source_code(self.bundle_file, self.output_dir)
 
         src_dirname = os.path.basename(self.src_dir)
-        for filename, original_content in test_files.items():
+        for filename in test_files:
             restored_path = os.path.join(self.output_dir, src_dirname, filename)
             self.assertTrue(
                 os.path.exists(restored_path),
@@ -1124,7 +1122,7 @@ class TestSourceCodeBundler(unittest.TestCase):
         source_code_bundler.apply_patch(patch_file, self.output_dir)
 
         mock_run.assert_called_once()
-        args, kwargs = mock_run.call_args
+        args, _ = mock_run.call_args
         cmd = args[0]
 
         self.assertEqual(cmd[0], "patch")

@@ -20,10 +20,10 @@ import shutil
 import subprocess
 import sys
 import tkinter as tk
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from tkinter import filedialog, ttk
-from typing import Any, Callable, List, Optional, cast
-
+from typing import Any, cast
 
 # ==============================================================================
 # Constants
@@ -116,8 +116,8 @@ def save_config(config: dict) -> None:
     try:
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(config, f, indent=4)
-    except Exception:
-        pass
+    except (OSError, TypeError) as e:
+        print(f"Warning: Failed to save configuration: {e}")
 
 
 # ==============================================================================
@@ -151,7 +151,7 @@ def _is_binary_content(content: str) -> bool:
     return (non_printable_count / len(sample)) > 0.10
 
 
-def _matches_filter(path: Path, filters: Optional[List[dict]]) -> bool:
+def _matches_filter(path: Path, filters: list[dict] | None) -> bool:
     """Checks if path matches any active filter rule.
 
     Args:
@@ -180,8 +180,8 @@ def _matches_filter(path: Path, filters: Optional[List[dict]]) -> bool:
 
 
 def _collect_files(
-    source_path: Path, extensions: List[str], filters: Optional[List[dict]]
-) -> List[Path]:
+    source_path: Path, extensions: list[str], filters: list[dict] | None
+) -> list[Path]:
     """Collects files matching extensions and filters.
 
     Args:
@@ -237,7 +237,7 @@ def _get_markers(suffix: str, rel_path: str) -> dict:
     return markers
 
 
-def _resolve_split_path(output_dir: str, original_path_str: str) -> Optional[Path]:
+def _resolve_split_path(output_dir: str, original_path_str: str) -> Path | None:
     """Resolves and sanitizes the output path for splitting.
 
     Args:
@@ -260,12 +260,12 @@ def _resolve_split_path(output_dir: str, original_path_str: str) -> Optional[Pat
         full_path = os.path.abspath(os.path.join(output_dir, rel_path_str))
         base_path = os.path.abspath(output_dir)
 
-        if not os.path.commonpath([base_path, full_path]) == base_path:
+        if os.path.commonpath([base_path, full_path]) != base_path:
             print(f"Skipping unsafe path: {original_path_str}")
             return None
 
         return Path(full_path)
-    except Exception as e:
+    except (OSError, ValueError) as e:
         print(f"Error processing path {original_path_str}: {e}")
         return None
 
@@ -298,7 +298,7 @@ def _handle_file_collision(target_path: Path, overwrite: bool) -> Path:
     return target_path
 
 
-def _skip_error_section(lines: List[str], current_line: int) -> int:
+def _skip_error_section(lines: list[str], current_line: int) -> int:
     """Skips lines until the end of an error block.
 
     Args:
@@ -356,11 +356,11 @@ def read_file_content(file_path: Path) -> str:
 
 
 def merge_source_files(
-    source_files: List[str],
+    source_files: list[str],
     output_file: str,
-    extensions: Optional[List[str]] = None,
-    filters: Optional[List[dict]] = None,
-    progress_callback: Optional[Callable] = None,
+    extensions: list[str] | None = None,
+    filters: list[dict] | None = None,
+    progress_callback: Callable | None = None,
 ) -> int:
     """Combines multiple source files into a single file.
 
@@ -437,7 +437,7 @@ def merge_source_files(
             content_cache[file_path] = (content, size_str, lines, None)
             max_size_len = max(max_size_len, len(size_str))
             max_lines_len = max(max_lines_len, len(str(lines)))
-        except Exception as e:
+        except (OSError, UnicodeError) as e:
             content_cache[file_path] = (None, None, 0, e)
 
     # Determine bundle comment syntax
@@ -527,7 +527,7 @@ def merge_source_files(
                 outfile.write(s)
                 total_chars += len(s)
 
-            except Exception as e:
+            except (OSError, UnicodeError) as e:
                 error_msg = (
                     "Cannot read file (binary or unsupported encoding)"
                     if isinstance(e, UnicodeDecodeError)
@@ -546,9 +546,9 @@ def merge_source_files(
 def merge_source_folder(
     source_dir: str,
     output_file: str,
-    extensions: Optional[List[str]] = None,
-    filters: Optional[List[dict]] = None,
-    progress_callback: Optional[Callable] = None,
+    extensions: list[str] | None = None,
+    filters: list[dict] | None = None,
+    progress_callback: Callable | None = None,
 ) -> int:
     """Recursively scans a directory and combines source files.
 
@@ -612,7 +612,7 @@ def merge_source_folder(
             content_cache[file_path] = (content, size_str, lines, None)
             max_size_len = max(max_size_len, len(size_str))
             max_lines_len = max(max_lines_len, len(str(lines)))
-        except Exception as e:
+        except (OSError, UnicodeError) as e:
             content_cache[file_path] = (None, None, 0, e)
 
     # Determine bundle comment syntax
@@ -679,7 +679,7 @@ def merge_source_folder(
                 outfile.write(s)
                 total_chars += len(s)
 
-            except Exception as e:
+            except (OSError, UnicodeError) as e:
                 error_msg = (
                     "Cannot read file (binary or unsupported encoding)"
                     if isinstance(e, UnicodeDecodeError)
@@ -699,8 +699,8 @@ def split_source_code(
     source_file: str,
     output_dir: str,
     overwrite: bool = False,
-    filters: Optional[List[dict]] = None,
-    progress_callback: Optional[Callable] = None,
+    filters: list[dict] | None = None,
+    progress_callback: Callable | None = None,
 ) -> None:
     """Reconstructs individual source files from a combined file.
 
@@ -751,7 +751,7 @@ def split_source_code(
                     target_path.parent.mkdir(parents=True, exist_ok=True)
                     target_path = _handle_file_collision(target_path, overwrite)
                     current_file = target_path.open("w", encoding="utf-8", newline="")
-                except Exception as e:
+                except (OSError, RuntimeError, ValueError) as e:
                     print(f"Error creating file {target_path}: {e}")
                     current_file = None
             else:
@@ -801,7 +801,7 @@ def split_source_code(
 def apply_patch(
     patch_file: str,
     target_dir: str,
-    progress_callback: Optional[Callable] = None,
+    progress_callback: Callable | None = None,
 ) -> None:
     """Applies a patch file to the target directory using the system 'patch' command.
 
@@ -862,7 +862,7 @@ def create_styled_button(
     parent: tk.Widget,
     text: str,
     command: Callable,
-    width: Optional[int] = None,
+    width: int | None = None,
     **kwargs,
 ) -> ttk.Button:
     """Creates a consistently styled button.
@@ -955,9 +955,9 @@ class GMessageBox:
     def _create_dialog(
         title: str,
         message: str,
-        parent: Optional[tk.Widget] = None,
-        buttons: List[tuple] = None,
-        icon: Optional[str] = None,
+        parent: tk.Widget | None = None,
+        buttons: list[tuple] | None = None,
+        icon: str | None = None,
         rich_text: bool = False,
     ) -> Any:
         # Default buttons if not provided
@@ -1177,7 +1177,7 @@ class GMessageBox:
     def showinfo(
         title: str,
         message: str,
-        parent: Optional[tk.Widget] = None,
+        parent: tk.Widget | None = None,
         rich_text: bool = False,
     ) -> None:
         GMessageBox._create_dialog(
@@ -1193,7 +1193,7 @@ class GMessageBox:
     def showwarning(
         title: str,
         message: str,
-        parent: Optional[tk.Widget] = None,
+        parent: tk.Widget | None = None,
         rich_text: bool = False,
     ) -> None:
         GMessageBox._create_dialog(
@@ -1209,7 +1209,7 @@ class GMessageBox:
     def showerror(
         title: str,
         message: str,
-        parent: Optional[tk.Widget] = None,
+        parent: tk.Widget | None = None,
         rich_text: bool = False,
     ) -> None:
         GMessageBox._create_dialog(
@@ -1225,10 +1225,10 @@ class GMessageBox:
     def askyesno(
         title: str,
         message: str,
-        parent: Optional[tk.Widget] = None,
+        parent: tk.Widget | None = None,
         icon: str = "question",
         rich_text: bool = False,
-    ) -> Optional[bool]:
+    ) -> bool | None:
         return GMessageBox._create_dialog(
             title,
             message,
@@ -1239,7 +1239,7 @@ class GMessageBox:
         )
 
     @staticmethod
-    def askpassword(title: str, message: str) -> Optional[str]:
+    def askpassword(title: str, message: str) -> str | None:
         """Show password input dialog with secure entry field."""
         dialog = tk.Toplevel()
         root = dialog.master
@@ -1250,7 +1250,7 @@ class GMessageBox:
         dialog.resizable(False, False)
 
         # Use consistent font styling
-        font_family, font_size, font_style = get_font_style()
+        _, _, font_style = get_font_style()
 
         main_frame = ttk.Frame(dialog, padding=20)
         main_frame.pack(fill=tk.BOTH, expand=True)
@@ -1313,7 +1313,7 @@ def select_directory(title: str = "Select Directory") -> str:
     return filedialog.askdirectory(title=title)
 
 
-def select_file(title: str = "Select File", filetypes: Optional[List] = None) -> str:
+def select_file(title: str = "Select File", filetypes: list | None = None) -> str:
     """Opens a file selection dialog.
 
     Args:
@@ -1327,8 +1327,8 @@ def select_file(title: str = "Select File", filetypes: Optional[List] = None) ->
 
 
 def select_files(
-    title: str = "Select Files", filetypes: Optional[List] = None
-) -> List[str]:
+    title: str = "Select Files", filetypes: list | None = None
+) -> list[str]:
     """Opens a file selection dialog that allows multiple file selection.
 
     Args:
@@ -1341,7 +1341,7 @@ def select_files(
     return filedialog.askopenfilenames(title=title, filetypes=filetypes)
 
 
-def save_file_dialog(title: str = "Save File", filetypes: Optional[List] = None) -> str:
+def save_file_dialog(title: str = "Save File", filetypes: list | None = None) -> str:
     """Opens a save file dialog.
 
     Args:
@@ -1356,7 +1356,7 @@ def save_file_dialog(title: str = "Save File", filetypes: Optional[List] = None)
 
 def _create_rule_input_dialog(
     parent: tk.Toplevel, title: str, prompt_text: str, initial_value: str = ""
-) -> Optional[str]:
+) -> str | None:
     """Create a dialog to get a filter rule from the user.
 
     Args:
@@ -1571,7 +1571,7 @@ def run_cli() -> None:
         try:
             tokens = merge_source_folder(source, output, extensions=args.extensions)
             print(f"Merge completed successfully. Estimated tokens: {tokens}")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             print(f"Error during merge: {e}")
     elif args.split:
         source, output = args.split
@@ -1579,7 +1579,7 @@ def run_cli() -> None:
         try:
             split_source_code(source, output, overwrite=args.overwrite)
             print("Split completed successfully.")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             print(f"Error during split: {e}")
     elif args.patch:
         patch_file, target_dir = args.patch
@@ -1587,7 +1587,7 @@ def run_cli() -> None:
         try:
             apply_patch(patch_file, target_dir)
             print("Patch applied successfully.")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             print(f"Error during patch: {e}")
 
 
@@ -1895,33 +1895,27 @@ def run_gui() -> None:
 
                     # Update histories (limit to one entry each)
                     if (
-                        "merge_source_history" in project_config
-                        and project_config["merge_source_history"]
+                        project_config.get("merge_source_history")
                     ):
                         source_var.set(project_config["merge_source_history"][0])
                     if (
-                        "merge_dest_history" in project_config
-                        and project_config["merge_dest_history"]
+                        project_config.get("merge_dest_history")
                     ):
                         dest_var.set(project_config["merge_dest_history"][0])
                     if (
-                        "split_source_history" in project_config
-                        and project_config["split_source_history"]
+                        project_config.get("split_source_history")
                     ):
                         source_var.set(project_config["split_source_history"][0])
                     if (
-                        "split_dest_history" in project_config
-                        and project_config["split_dest_history"]
+                        project_config.get("split_dest_history")
                     ):
                         dest_var.set(project_config["split_dest_history"][0])
                     if (
-                        "patch_source_history" in project_config
-                        and project_config["patch_source_history"]
+                        project_config.get("patch_source_history")
                     ):
                         source_var.set(project_config["patch_source_history"][0])
                     if (
-                        "patch_dest_history" in project_config
-                        and project_config["patch_dest_history"]
+                        project_config.get("patch_dest_history")
                     ):
                         dest_var.set(project_config["patch_dest_history"][0])
 
@@ -1941,7 +1935,7 @@ def run_gui() -> None:
                         char = get_checkbox_char(f.get("active", True))
                         filter_tree.insert("", "end", values=(char, f["rule"]))
 
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     GMessageBox.showerror(
                         "Error", f"Failed to open project file:\n{e}", parent=dialog
                     )
@@ -1992,7 +1986,7 @@ def run_gui() -> None:
                     GMessageBox.showinfo(
                         "Success", "Project file saved successfully!", parent=dialog
                     )
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     GMessageBox.showerror(
                         "Error", f"Failed to save project file:\n{e}", parent=dialog
                     )
@@ -2165,14 +2159,13 @@ def run_gui() -> None:
                         return
 
                 dst_path = Path(dst)
-                if dst_path.exists():
-                    if not GMessageBox.askyesno(
-                        "Confirm Overwrite",
-                        f"The file '{dst_path.name}' already exists.\n\nDo you want to overwrite it?",
-                        root,
-                        "warning",
-                    ):
-                        return
+                if dst_path.exists() and not GMessageBox.askyesno(
+                    "Confirm Overwrite",
+                    f"The file '{dst_path.name}' already exists.\n\nDo you want to overwrite it?",
+                    root,
+                    "warning",
+                ):
+                    return
 
                 active_extensions = [
                     ext for ext, var in extension_vars.items() if var.get()
@@ -2222,7 +2215,7 @@ def run_gui() -> None:
         except ValueError as ve:
             # Handle specific validation errors from merge functions
             GMessageBox.showerror("Operation Failed", str(ve))
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             # Handle other unexpected errors
             GMessageBox.showerror("Operation Failed", str(error))
 
