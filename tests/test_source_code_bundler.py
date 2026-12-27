@@ -1401,6 +1401,35 @@ class TestRegressionFixes(unittest.TestCase):
             self.assertEqual(f.read(), content)
         self.assertFalse(os.path.exists(os.path.join(out_dir, "fake.py")))
 
+    def test_bundle_header_describes_format_and_formatting_rule(self):
+        self._write(os.path.join(self.src_dir, "a.py"), "print('a')\n")
+        bundle = os.path.join(self.test_dir, "bundle.py")
+
+        source_code_bundler.merge_source_folder(
+            self.src_dir, bundle, extensions=[".py"]
+        )
+
+        with open(bundle, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("Source Code Bundler bundle", content)
+        self.assertIn("original formatting", content)
+        self.assertIn("Do not reformat source code", content)
+        self.assertIn(source_code_bundler.START_FILE_INDEX, content)
+
+    def test_css_bundle_header_uses_css_comments(self):
+        self._write(os.path.join(self.src_dir, "style.css"), "body { color: red; }\n")
+        bundle = os.path.join(self.test_dir, "bundle.css")
+
+        source_code_bundler.merge_source_folder(
+            self.src_dir, bundle, extensions=[".css"]
+        )
+
+        with open(bundle, "r", encoding="utf-8") as f:
+            first_line = f.readline().strip()
+        self.assertTrue(first_line.startswith("/*"))
+        self.assertTrue(first_line.endswith("*/"))
+        self.assertIn("Source Code Bundler bundle", first_line)
+
     def test_utf16_bom_file_is_read(self):
         content = "print('utf16')\n"
         utf16_path = os.path.join(self.src_dir, "u.py")

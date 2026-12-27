@@ -87,6 +87,19 @@ START_ERROR_MERGE = f"{SEPARATOR_MARKER} START ERROR:"
 ERROR_MSG_MERGE   = f"{SEPARATOR_MARKER} ERROR:"
 END_ERROR_MERGE   = f"{SEPARATOR_MARKER} END ERROR:"
 
+BUNDLE_HEADER_LINES = [
+    "Source Code Bundler bundle",
+    "This file contains multiple source files merged into one.",
+    "The file index below lists each relative path, size in KB, and line count.",
+    "File sections are delimited by these comment markers:",
+    f"- {START_FILE_MERGE} <path>",
+    f"- {END_FILE_MERGE} <path>",
+    "Unreadable files are represented by error blocks.",
+    "Preserve each file's original formatting (indentation, spacing, line endings) when reading or editing.",
+    "Do not reformat source code or modify marker lines unless explicitly requested.",
+    "Restore files with: source_code_bundler.py --split <bundle> <output_dir>",
+]
+
 # Split Regex Patterns
 def _create_split_pattern(marker):
     """Creates a regex pattern for splitting content based on a marker.
@@ -537,6 +550,9 @@ def _write_bundle(
                 outfile.write(line)
                 total_chars += len(line)
 
+            for header_line in BUNDLE_HEADER_LINES:
+                write_index_line(header_line)
+            write_index_line("")
             write_index_line(START_FILE_INDEX)
             write_index_line(f"Total Files: {total_files}")
             write_index_line("")

@@ -119,6 +119,7 @@ python source_code_bundler.py --patch changes.patch /path/to/target --strip 2
 
 ### Behavior Notes
 
+- Bundles include a commented header describing the format and reminding agents to preserve original file formatting.
 - An empty extension selection or no matching files raises an error instead of producing an empty bundle.
 - Output files located inside the source directory are excluded from the merge.
 - Source directories under hidden ancestors are supported; hidden subdirectories remain excluded.
