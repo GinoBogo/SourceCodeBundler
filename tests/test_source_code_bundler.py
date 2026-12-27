@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 # Add parent directory to path to import source_code_bundler
@@ -1279,9 +1280,7 @@ class TestSourceCodeBundler(unittest.TestCase):
             result = source_code_bundler.run_cli()
 
         self.assertEqual(result, 0)
-        mock_apply_patch.assert_called_once_with(
-            "test.patch", "target_dir", strip=0
-        )
+        mock_apply_patch.assert_called_once_with("test.patch", "target_dir", strip=0)
 
 
 class TestRegressionFixes(unittest.TestCase):
@@ -1373,7 +1372,9 @@ class TestRegressionFixes(unittest.TestCase):
         os.chdir(self.test_dir)
 
         bundle = os.path.join(self.test_dir, "mixed.py")
-        source_code_bundler.merge_source_files(["src/a.py", os.path.abspath(other)], bundle)
+        source_code_bundler.merge_source_files(
+            ["src/a.py", os.path.abspath(other)], bundle
+        )
 
         self.assertTrue(os.path.isfile(bundle))
         with open(bundle, "r", encoding="utf-8") as f:
@@ -1383,9 +1384,7 @@ class TestRegressionFixes(unittest.TestCase):
 
     def test_marker_like_content_roundtrip(self):
         content = (
-            "# [[ SCB ]] START FILE: fake.py\n"
-            "print('real')\n"
-            "[[ SCB-ESCAPE ]] already\n"
+            "# [[ SCB ]] START FILE: fake.py\nprint('real')\n[[ SCB-ESCAPE ]] already\n"
         )
         self._write(os.path.join(self.src_dir, "tricky.py"), content)
         bundle = os.path.join(self.test_dir, "bundle.py")
@@ -1416,6 +1415,7 @@ class TestRegressionFixes(unittest.TestCase):
         self.assertIn("PATCH MODE:", content)
         self.assertIn("Preserve file order", content)
         self.assertIn("never guess hunk offsets", content)
+        self.assertIn("normalized to UTF-8", content)
         self.assertIn(source_code_bundler.START_FILE_INDEX, content)
 
     def test_css_bundle_header_uses_css_comments(self):
@@ -1446,9 +1446,7 @@ class TestRegressionFixes(unittest.TestCase):
 
         with open(bundle, "r", encoding="utf-8") as f:
             bundle_text = f.read()
-        self.assertNotIn(
-            f"# {source_code_bundler.START_ERROR_MERGE}", bundle_text
-        )
+        self.assertNotIn(f"# {source_code_bundler.START_ERROR_MERGE}", bundle_text)
 
         out_dir = os.path.join(self.test_dir, "split")
         source_code_bundler.split_source_code(bundle, out_dir)
@@ -1619,6 +1617,36 @@ class TestRegressionFixes(unittest.TestCase):
         self.assertIn("Tkinter is required", gui_result.stderr)
 
 
+class TestReviewFixes(unittest.TestCase):
+    def test_merge_source_files_applies_filters(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            a_path = os.path.join(tmp_dir, "a.py")
+            b_path = os.path.join(tmp_dir, "b.log")
+            for path in (a_path, b_path):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("print(1)\n")
+            bundle = os.path.join(tmp_dir, "bundle.py")
+            source_code_bundler.merge_source_files(
+                [a_path, b_path],
+                bundle,
+                extensions=None,
+                filters=[{"rule": "*.log", "active": True}],
+            )
+            with open(bundle, "r", encoding="utf-8") as f:
+                content = f.read()
+        self.assertIn("a.py", content)
+        self.assertNotIn("b.log", content)
+
+    def test_relative_display_paths_handles_cross_drive(self):
+        files = [Path("C:/a/project/x.py"), Path("D:/b/project/x.py")]
+        with patch(
+            "source_code_bundler.os.path.commonpath",
+            side_effect=ValueError("different drives"),
+        ):
+            display_paths = source_code_bundler._relative_display_paths(files)
+        self.assertEqual(display_paths, ["x.py", "x_2.py"])
+
+
 class TestGUIAndUIFeatures(unittest.TestCase):
     def setUp(self):
         self.test_dir = tempfile.mkdtemp()
@@ -1700,6 +1728,17 @@ class TestGUIAndUIFeatures(unittest.TestCase):
         self.assertEqual(app.mode_state["merge"]["source_files"], [])
         self.assertFalse(app.validate_inputs())
 
+    def test_validate_rejects_zero_extensions(self):
+        app = self._make_app()
+        app.source_var.set(self.src_dir)
+        app.dest_var.set(os.path.join(self.test_dir, "bundle.py"))
+        for var in app.extension_vars.values():
+            var.set(False)
+        self.assertFalse(app.validate_inputs())
+        self.assertEqual(app.status_var.get(), "Enable at least one file extension.")
+        app.extension_vars[".py"].set(True)
+        self.assertTrue(app.validate_inputs())
+
     def test_options_dialog_apply_and_cancel(self):
         app = self._make_app()
         app.filter_rules = [{"rule": "node_modules", "active": True}]
@@ -1753,9 +1792,7 @@ class TestGUIAndUIFeatures(unittest.TestCase):
 
         self.assertFalse(os.path.exists(bundle))
         leftovers = [
-            name
-            for name in os.listdir(self.test_dir)
-            if name.startswith(".bundle.py.")
+            name for name in os.listdir(self.test_dir) if name.startswith(".bundle.py.")
         ]
         self.assertEqual(leftovers, [])
 

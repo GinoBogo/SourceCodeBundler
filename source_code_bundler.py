@@ -117,7 +117,7 @@ BUNDLE_HEADER_LINES = [
     "RULES:",
     "1. Never edit, remove, or reformat [[ SCB ]] marker lines.",
     "2. Preserve file order, indentation, whitespace, and line endings exactly.",
-    "3. Do not format or lint the bundle itself.",
+    "3. Do not format or lint the bundle; text is normalized to UTF-8 (original encoding/BOM not retained).",
     "4. Keep [[ SCB-ESCAPE ]] prefixes intact; they encode literal content.",
     "5. PATCH MODE: use exact relative paths, verified line numbers, and real context; never guess hunk offsets (`--strip` default 0).",
     "",
@@ -188,8 +188,21 @@ def _relative_display_paths(files: list[Path]) -> list[str]:
     """Builds POSIX relative display paths from a common parent directory."""
     if not files:
         return []
-    common_base = os.path.commonpath([str(fp.parent) for fp in files])
-    return [Path(os.path.relpath(str(fp), common_base)).as_posix() for fp in files]
+    try:
+        common_base = os.path.commonpath([str(fp.parent) for fp in files])
+        return [Path(os.path.relpath(str(fp), common_base)).as_posix() for fp in files]
+    except ValueError:
+        used: set[str] = set()
+        display_paths = []
+        for fp in files:
+            candidate = fp.name
+            counter = 1
+            while candidate.lower() in used:
+                counter += 1
+                candidate = f"{fp.stem}_{counter}{fp.suffix}"
+            used.add(candidate.lower())
+            display_paths.append(candidate)
+        return display_paths
 
 
 def _detect_bom_encoding(data: bytes) -> str | None:
@@ -431,6 +444,7 @@ def _handle_file_collision(target_path: Path, overwrite: bool) -> Path:
         RuntimeError: If too many duplicate files exist.
     """
     if target_path.exists() and not (overwrite and target_path.is_file()):
+        was_directory = target_path.is_dir()
         stem = target_path.stem
         suffix = target_path.suffix
         counter = 1
@@ -441,42 +455,25 @@ def _handle_file_collision(target_path: Path, overwrite: bool) -> Path:
                 raise RuntimeError(f"Too many duplicate files for {stem}{suffix}")
             target_path = target_path.with_name(f"{stem}_{counter}{suffix}")
             counter += 1
-        print(f"Duplicate filename detected. Renamed to: {target_path.name}")
+        if was_directory:
+            print(
+                "Target path is a directory and cannot be overwritten. "
+                f"Renamed to: {target_path.name}"
+            )
+        else:
+            print(f"Duplicate filename detected. Renamed to: {target_path.name}")
     return target_path
 
 
-def _skip_error_section(lines: list[str], current_line: int) -> int:
-    """Skips lines until the end of an error block.
-
-    Args:
-        lines: List of all lines in the file.
-        current_line: Index of the current line.
-
-    Returns:
-        int: Index of the line after the error block.
-    """
-    error_line_count = 0
-    max_error_lines = 1000
-
-    while current_line < len(lines) and error_line_count < max_error_lines:
-        line_stripped = lines[current_line].strip()
-        if END_ERROR_SPLIT.match(line_stripped):
-            current_line += 1
-            while current_line < len(lines) and not lines[current_line].strip():
-                current_line += 1
-            return current_line
-        current_line += 1
-        error_line_count += 1
-
-    print("Warning: Error block exceeded max lines, skipping remaining content")
-    return current_line
-
-
-def read_file_content(file_path: Path) -> str:
+def read_file_content(
+    file_path: Path,
+    cancel_check: Callable[[], bool] | None = None,
+) -> str:
     """Attempts to read file content using BOM detection and encodings.
 
     Args:
         file_path: Path object pointing to the file to read.
+        cancel_check: Optional callback returning True to abort the read.
 
     Returns:
         str: File content as string.
@@ -495,7 +492,15 @@ def read_file_content(file_path: Path) -> str:
     for encoding in encodings:
         try:
             with file_path.open("r", encoding=encoding, newline="") as f:
-                content = f.read()
+                chunks = []
+                while True:
+                    chunk = f.read(65536)
+                    if not chunk:
+                        break
+                    if cancel_check and cancel_check():
+                        raise OperationCancelled()
+                    chunks.append(chunk)
+                content = "".join(chunks)
                 if _is_binary_content(content):
                     raise ValueError("Binary content detected")
                 return content
@@ -519,7 +524,6 @@ class _BundleEntry:
 @dataclass
 class _PreparedEntry:
     entry: _BundleEntry
-    content: str | None
     size_str: str | None
     lines: int
     error: Exception | None
@@ -527,22 +531,25 @@ class _PreparedEntry:
 
 def _prepare_entries(
     entries: list[_BundleEntry],
+    cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[list[_PreparedEntry], int, int]:
     """Reads entries and computes index statistics."""
     prepared = []
     max_size_len = 0
     max_lines_len = 0
     for entry in entries:
+        if cancel_check and cancel_check():
+            raise OperationCancelled()
         try:
-            content = read_file_content(entry.path)
+            content = read_file_content(entry.path, cancel_check=cancel_check)
             size_kb = len(content.encode("utf-8")) / 1024
-            lines = content.count("\n") + 1
+            lines = len(content.splitlines())
             size_str = f"{size_kb:.1f}"
-            prepared.append(_PreparedEntry(entry, content, size_str, lines, None))
+            prepared.append(_PreparedEntry(entry, size_str, lines, None))
             max_size_len = max(max_size_len, len(size_str))
             max_lines_len = max(max_lines_len, len(str(lines)))
         except (OSError, UnicodeError) as e:
-            prepared.append(_PreparedEntry(entry, None, None, 0, e))
+            prepared.append(_PreparedEntry(entry, None, 0, e))
     return prepared, max_size_len, max_lines_len
 
 
@@ -552,6 +559,7 @@ def _write_bundle(
     max_size_len: int,
     max_lines_len: int,
     progress_callback: Callable | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> int:
     """Writes the bundle atomically and returns the estimated token count."""
     total_files = len(prepared_entries)
@@ -580,9 +588,17 @@ def _write_bundle(
             def write_index_line(text: str) -> None:
                 nonlocal total_chars
                 if is_css_bundle:
-                    line = f"{bundle_comment_char} {text} */\n"
+                    line = (
+                        f"{bundle_comment_char} {text} */\n"
+                        if text
+                        else f"{bundle_comment_char} */\n"
+                    )
                 else:
-                    line = f"{bundle_comment_char} {text}\n"
+                    line = (
+                        f"{bundle_comment_char} {text}\n"
+                        if text
+                        else f"{bundle_comment_char}\n"
+                    )
                 outfile.write(line)
                 total_chars += len(line)
 
@@ -594,7 +610,7 @@ def _write_bundle(
             write_index_line("")
             for prepared in prepared_entries:
                 display_path = prepared.entry.display_path
-                if prepared.content is not None:
+                if prepared.error is None:
                     write_index_line(
                         f"{display_path.ljust(max_path_len)} | SIZE: {prepared.size_str:>{max_size_len}}kb | LINES: {prepared.lines:>{max_lines_len}}"
                     )
@@ -607,6 +623,8 @@ def _write_bundle(
             total_chars += 1
 
             for index, prepared in enumerate(prepared_entries, 1):
+                if cancel_check and cancel_check():
+                    raise OperationCancelled()
                 file_path = prepared.entry.path
                 display_path = prepared.entry.display_path
                 suffix = file_path.suffix.lower()
@@ -617,11 +635,11 @@ def _write_bundle(
                     outfile.write(s)
                     total_chars += len(s)
 
-                    content = prepared.content
                     error = prepared.error
                     if error:
                         raise error
-                    content = _escape_content(content or "")
+                    content = read_file_content(file_path, cancel_check=cancel_check)
+                    content = _escape_content(content)
                     outfile.write(content)
                     total_chars += len(content)
                     if content and not content.endswith(("\n", "\r")):
@@ -665,6 +683,7 @@ def merge_source_files(
     extensions: list[str] | None = None,
     filters: list[dict] | None = None,
     progress_callback: Callable | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> int:
     """Combines multiple source files into a single file.
 
@@ -675,6 +694,7 @@ def merge_source_files(
             an empty list matches no files.
         filters: List of filter rules to exclude files/directories.
         progress_callback: Optional callback for progress updates (current, total).
+        cancel_check: Optional callback returning True to abort the operation.
 
     Returns:
         int: Estimated number of tokens for the bundled content.
@@ -727,9 +747,16 @@ def merge_source_files(
         _BundleEntry(file_path, display_path)
         for file_path, display_path in zip(valid_files, display_paths)
     ]
-    prepared, max_size_len, max_lines_len = _prepare_entries(entries)
+    prepared, max_size_len, max_lines_len = _prepare_entries(
+        entries, cancel_check=cancel_check
+    )
     return _write_bundle(
-        output_path, prepared, max_size_len, max_lines_len, progress_callback
+        output_path,
+        prepared,
+        max_size_len,
+        max_lines_len,
+        progress_callback,
+        cancel_check=cancel_check,
     )
 
 
@@ -739,6 +766,7 @@ def merge_source_folder(
     extensions: list[str] | None = None,
     filters: list[dict] | None = None,
     progress_callback: Callable | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> int:
     """Recursively scans a directory and combines source files.
 
@@ -749,6 +777,7 @@ def merge_source_folder(
             an empty list matches no files.
         filters: List of filter rules to exclude files/directories.
         progress_callback: Optional callback for progress updates (current, total).
+        cancel_check: Optional callback returning True to abort the operation.
 
     Returns:
         int: Estimated number of tokens for the bundled content.
@@ -793,9 +822,16 @@ def merge_source_folder(
     if not file_entries:
         raise ValueError("No valid files to merge.")
 
-    prepared, max_size_len, max_lines_len = _prepare_entries(file_entries)
+    prepared, max_size_len, max_lines_len = _prepare_entries(
+        file_entries, cancel_check=cancel_check
+    )
     return _write_bundle(
-        output_path, prepared, max_size_len, max_lines_len, progress_callback
+        output_path,
+        prepared,
+        max_size_len,
+        max_lines_len,
+        progress_callback,
+        cancel_check=cancel_check,
     )
 
 
@@ -805,6 +841,7 @@ def split_source_code(
     overwrite: bool = False,
     filters: list[dict] | None = None,
     progress_callback: Callable | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> None:
     """Reconstructs individual source files from a combined file.
 
@@ -814,92 +851,87 @@ def split_source_code(
         overwrite: If True, overwrite existing files instead of renaming.
         filters: List of filter rules to exclude files/directories.
         progress_callback: Optional callback for progress updates (current, total).
+        cancel_check: Optional callback returning True to abort the operation.
     """
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
 
     source_path = Path(source_file)
-    with source_path.open("r", encoding="utf-8", newline="") as f:
-        content = f.read()
-    lines = content.splitlines(keepends=True)
-
-    total_lines = len(lines)
+    total_bytes = source_path.stat().st_size
+    bytes_read = 0
     current_file = None
-    current_line = 0
+    skip_error_block = False
 
-    while current_line < len(lines):
-        if progress_callback and current_line % 100 == 0:
-            progress_callback(current_line, total_lines)
+    try:
+        with source_path.open("r", encoding="utf-8", newline="") as f:
+            for line_number, line in enumerate(f, 1):
+                bytes_read += len(line.encode("utf-8"))
+                if cancel_check and cancel_check():
+                    raise OperationCancelled()
+                if progress_callback and line_number % 100 == 0:
+                    progress_callback(bytes_read, total_bytes)
 
-        line = lines[current_line]
-        stripped = line.strip()
+                stripped = line.strip()
 
-        # Check START marker
-        start_match = START_FILE_SPLIT.match(stripped)
-        if start_match:
-            if current_file:
-                current_file.close()
-                current_file = None
-
-            original_path_str = start_match.group(2)
-            target_path = _resolve_split_path(output_dir, original_path_str)
-
-            if target_path:
-                if _matches_filter(target_path, filters):
-                    print(f"Skipping filtered path: {original_path_str}")
-                    current_file = None
-                    current_line += 1
+                if skip_error_block:
+                    if END_ERROR_SPLIT.match(stripped):
+                        skip_error_block = False
                     continue
 
-                try:
-                    target_path.parent.mkdir(parents=True, exist_ok=True)
-                    target_path = _handle_file_collision(target_path, overwrite)
-                    current_file = target_path.open("w", encoding="utf-8", newline="")
-                except (OSError, RuntimeError, ValueError) as e:
-                    print(f"Error creating file {target_path}: {e}")
+                # Check START marker
+                start_match = START_FILE_SPLIT.match(stripped)
+                if start_match:
+                    if current_file:
+                        current_file.close()
+                        current_file = None
+
+                    original_path_str = start_match.group(2)
+                    target_path = _resolve_split_path(output_dir, original_path_str)
+
+                    if target_path:
+                        if _matches_filter(target_path, filters):
+                            print(f"Skipping filtered path: {original_path_str}")
+                            current_file = None
+                            continue
+
+                        try:
+                            target_path.parent.mkdir(parents=True, exist_ok=True)
+                            target_path = _handle_file_collision(target_path, overwrite)
+                            current_file = target_path.open(
+                                "w", encoding="utf-8", newline=""
+                            )
+                        except (OSError, RuntimeError, ValueError) as e:
+                            print(f"Error creating file {target_path}: {e}")
+                            current_file = None
+                    else:
+                        current_file = None
+                    continue
+
+                # Check END marker
+                end_match = END_FILE_SPLIT.match(stripped)
+                if end_match and current_file:
+                    current_file.close()
                     current_file = None
-            else:
-                # Path resolution failed
-                current_file = None
+                    continue
 
-            # Skip START line
-            current_line += 1
-            continue
+                # Check ERROR START
+                if START_ERROR_SPLIT.match(stripped):
+                    skip_error_block = True
+                    continue
 
-        # Check END marker
-        end_match = END_FILE_SPLIT.match(stripped)
-        if end_match and current_file:
-            current_file.close()
-            current_file = None
+                # Skip error messages
+                if ERROR_MSG_SPLIT.match(stripped):
+                    continue
 
-            # Skip END line
-            current_line += 1
-            if current_line < len(lines) and not lines[current_line].strip():
-                current_line += 1  # Skip empty line
-            continue
-
-        # Check ERROR START
-        error_start_match = START_ERROR_SPLIT.match(stripped)
-        if error_start_match:
-            current_line = _skip_error_section(lines, current_line)
-            continue
-
-        # Skip error messages
-        if ERROR_MSG_SPLIT.match(stripped):
-            current_line += 1
-            continue
-
-        # Write content
+                # Write content
+                if current_file:
+                    current_file.write(line.removeprefix(CONTENT_ESCAPE_PREFIX))
+    finally:
         if current_file:
-            current_file.write(line.removeprefix(CONTENT_ESCAPE_PREFIX))
-
-        current_line += 1
-
-    if current_file:
-        current_file.close()
+            current_file.close()
 
     if progress_callback:
-        progress_callback(total_lines, total_lines)
+        progress_callback(total_bytes, total_bytes)
 
 
 def apply_patch(
@@ -907,6 +939,7 @@ def apply_patch(
     target_dir: str,
     progress_callback: Callable | None = None,
     strip: int = 0,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> None:
     """Applies a patch file to the target directory using the system 'patch' command.
 
@@ -915,6 +948,7 @@ def apply_patch(
         target_dir: Directory to apply the patch in.
         progress_callback: Optional callback for progress updates.
         strip: Number of leading path components to strip (-p<strip>).
+        cancel_check: Optional callback returning True to abort the operation.
 
     Raises:
         FileNotFoundError: If 'patch' command is missing.
@@ -940,10 +974,38 @@ def apply_patch(
         patch_file,
     ]
 
-    try:
-        subprocess.run(cmd, capture_output=True, text=True, check=True)
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"Patch failed:\n{e.stderr}\n{e.stdout}")
+    if cancel_check is None:
+        try:
+            subprocess.run(cmd, capture_output=True, text=True, check=True)
+        except subprocess.CalledProcessError as e:
+            raise RuntimeError(f"Patch failed:\n{e.stderr}\n{e.stdout}")
+    else:
+        with (
+            tempfile.TemporaryFile(mode="w+") as out_file,
+            tempfile.TemporaryFile(mode="w+") as err_file,
+        ):
+            proc = subprocess.Popen(cmd, stdout=out_file, stderr=err_file, text=True)
+            while True:
+                if cancel_check():
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                    raise OperationCancelled()
+                try:
+                    proc.wait(timeout=0.1)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+
+            out_file.seek(0)
+            err_file.seek(0)
+            stdout = out_file.read()
+            stderr = err_file.read()
+            if proc.returncode != 0:
+                raise RuntimeError(f"Patch failed:\n{stderr}\n{stdout}")
 
     if progress_callback:
         progress_callback(100, 100)
@@ -1226,6 +1288,14 @@ def _open_path(path: str) -> None:
         print(f"Failed to open path: {e}")
 
 
+def _estimate_text_lines(text: str, width: int) -> int:
+    """Estimates the number of wrapped lines needed for dialog text."""
+    safe_width = max(width, 1)
+    lines = text.splitlines() or [""]
+    wrapped = sum(max(1, (len(line) + safe_width - 1) // safe_width) for line in lines)
+    return max(wrapped, 2)
+
+
 def get_font_style() -> tuple:
     """Returns consistent font styling based on operating system.
 
@@ -1350,6 +1420,8 @@ class GMessageBox:
         icon: str | None = None,
         rich_text: bool = False,
         extra_actions: dict[str, Callable[[], None]] | None = None,
+        text_width: int = 40,
+        text_height: int | None = None,
     ) -> Any:
         # Default buttons if not provided
         if buttons is None:
@@ -1390,6 +1462,9 @@ class GMessageBox:
             icon_canvas.pack(side=tk.LEFT, anchor=tk.N, padx=(0, 15))
             GMessageBox._draw_icon(icon_canvas, icon)
 
+        message_frame = ttk.Frame(content_frame, style="Surface.TFrame")
+        message_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
         if rich_text:
             # Calculate appropriate height based on content
             plain_message = message
@@ -1409,15 +1484,16 @@ class GMessageBox:
             ]:
                 plain_message = plain_message.replace(tag, "")
 
-            # Estimate height: ~40 characters per line, min 3 lines, max 10 lines
-            estimated_height = min(max(len(plain_message) // 40 + 1, 3), 10)
+            estimated_height = text_height or _estimate_text_lines(
+                plain_message, text_width
+            )
 
             # Use Text widget for rich text support
             text_widget = tk.Text(
-                content_frame,
+                message_frame,
                 font=font_style,
                 wrap=tk.WORD,
-                width=40,
+                width=text_width,
                 height=estimated_height,
                 relief=tk.FLAT,
                 borderwidth=0,
@@ -1520,12 +1596,12 @@ class GMessageBox:
 
             text_widget.config(state=tk.DISABLED)
         else:
-            estimated_height = min(max(len(message) // 40 + 1, 2), 12)
+            estimated_height = text_height or _estimate_text_lines(message, text_width)
             text_widget = tk.Text(
-                content_frame,
+                message_frame,
                 font=font_style,
                 wrap=tk.WORD,
-                width=40,
+                width=text_width,
                 height=estimated_height,
                 relief=tk.FLAT,
                 borderwidth=0,
@@ -1591,6 +1667,8 @@ class GMessageBox:
         message: str,
         parent: tk.Widget | None = None,
         rich_text: bool = False,
+        text_width: int = 40,
+        text_height: int | None = None,
     ) -> None:
         GMessageBox._create_dialog(
             title,
@@ -1599,6 +1677,8 @@ class GMessageBox:
             [("OK", None, True)],
             icon="information",
             rich_text=rich_text,
+            text_width=text_width,
+            text_height=text_height,
         )
 
     @staticmethod
@@ -1718,7 +1798,7 @@ def _create_rule_input_dialog(
     Returns:
         Optional[str]: User input string, or None if canceled.
     """
-    entry_var = tk.StringVar(value=initial_value)
+    entry_var = tk.StringVar(master=parent, value=initial_value)
     result = None
 
     def on_apply():
@@ -1732,38 +1812,37 @@ def _create_rule_input_dialog(
     input_dialog.transient(parent)
     input_dialog.grab_set()
     input_dialog.title(title)
-    input_dialog.minsize(320, 130)
+    input_dialog.resizable(False, False)
+    input_dialog.configure(background=COLORS["canvas"])
 
-    # Center dialog relative to parent
-    parent.update_idletasks()
-    x = parent.winfo_x() + (parent.winfo_width() // 2) - (300 // 2)
-    y = parent.winfo_y() + (parent.winfo_height() // 2) - (150 // 2)
-    input_dialog.geometry(f"300x150+{x}+{y}")
-
-    content_frame = ttk.Frame(input_dialog, padding=10)
+    content_frame = ttk.Frame(input_dialog, style="Surface.TFrame", padding=12)
     content_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
-    ttk.Label(content_frame, text=prompt_text).pack(anchor=tk.W, pady=(0, 5))
+    ttk.Label(content_frame, text=prompt_text, style="Card.TLabel").pack(
+        anchor=tk.W, pady=(0, 6)
+    )
 
-    entry = ttk.Entry(content_frame, textvariable=entry_var)
+    entry = ttk.Entry(content_frame, textvariable=entry_var, width=40)
     entry.pack(fill=tk.X)
     entry.focus_set()
     entry.select_range(0, "end")
     entry.bind("<Return>", lambda e: on_apply())
 
-    button_frame = ttk.Frame(input_dialog, padding=10)
+    button_frame = ttk.Frame(
+        input_dialog, style="Surface.TFrame", padding=(12, 0, 12, 12)
+    )
     button_frame.pack(side=tk.BOTTOM, fill=tk.X)
 
-    btn_container = ttk.Frame(button_frame)
+    btn_container = ttk.Frame(button_frame, style="Surface.TFrame")
     btn_container.pack(anchor=tk.CENTER)
 
-    create_styled_button(btn_container, "Apply", on_apply).pack(
-        side=tk.LEFT, padx=5, pady=10
-    )
+    create_styled_button(btn_container, "Apply", on_apply).pack(side=tk.LEFT, padx=5)
     create_styled_button(btn_container, "Cancel", input_dialog.destroy).pack(
-        side=tk.LEFT, padx=5, pady=10
+        side=tk.LEFT, padx=5
     )
 
+    input_dialog.update_idletasks()
+    center_dialog(parent, input_dialog)
     input_dialog.wait_window()
     return result
 
@@ -1873,7 +1952,7 @@ def run_cli() -> int:
                 )
             else:
                 tokens = merge_source_folder(source, output, extensions=args.extensions)
-            info(f"Merge completed successfully. Estimated tokens: {tokens}")
+            info(f"Merge completed successfully. Approx. tokens: {tokens}")
             return 0
         except Exception as e:  # noqa: BLE001
             print(f"Error during merge: {e}")
@@ -2472,6 +2551,9 @@ class BundlerGUI:
             elif not Path(source).is_dir():
                 message = "Source directory does not exist."
                 level = "warning"
+            elif not any(var.get() for var in self.extension_vars.values()):
+                message = "Enable at least one file extension."
+                level = "warning"
             elif not dest:
                 message = "Choose an output file."
             else:
@@ -2613,9 +2695,10 @@ class BundlerGUI:
         self.progress_var.set(0)
         self.progress_label_var.set("0%")
         self._set_controls_enabled(False)
-        _set_button_enabled(self.cancel_button, mode != "patch")
+        _set_button_enabled(self.cancel_button, True)
         self._set_status("Starting operation…", "info")
         self.progress_queue = Queue()
+        cancel_check = self.cancel_event.is_set
 
         def progress_callback(current: int, total: int) -> None:
             if self.cancel_event.is_set():
@@ -2632,16 +2715,23 @@ class BundlerGUI:
                         overwrite=current_overwrite,
                         filters=current_filters,
                         progress_callback=progress_callback,
+                        cancel_check=cancel_check,
                     )
                 elif mode == "patch":
-                    apply_patch(src, dst, progress_callback=progress_callback)
+                    apply_patch(
+                        src,
+                        dst,
+                        progress_callback=progress_callback,
+                        cancel_check=cancel_check,
+                    )
                 elif source_files_mode:
                     result = merge_source_files(
                         source_files,
                         dst,
                         extensions=None,
-                        filters=None,
+                        filters=current_filters,
                         progress_callback=progress_callback,
+                        cancel_check=cancel_check,
                     )
                 else:
                     result = merge_source_folder(
@@ -2650,6 +2740,7 @@ class BundlerGUI:
                         extensions=active_extensions,
                         filters=current_filters,
                         progress_callback=progress_callback,
+                        cancel_check=cancel_check,
                     )
                 self.progress_queue.put(("done", mode, dst, result))
             except OperationCancelled:
@@ -2683,7 +2774,7 @@ class BundlerGUI:
                 else:
                     summary = (
                         f"Successfully bundled source code into:\n{done_dst}\n\n"
-                        f"Estimated Tokens: {result}"
+                        f"Approx. tokens: {result}"
                     )
                 self._set_status("Operation completed.", "success")
                 self._show_completion("Operation Complete", summary, done_dst)
@@ -2982,9 +3073,21 @@ class BundlerGUI:
             "Bundle Format Guide",
             "\n".join(BUNDLE_HEADER_LINES),
             parent=self.root,
+            text_width=78,
         )
 
     def on_close(self) -> None:
+        if self.operation_running:
+            if not GMessageBox.askyesno(
+                "Exit",
+                "An operation is still running. Cancel it and exit?",
+                parent=self.root,
+                icon="warning",
+            ):
+                return
+            self.cancel_operation()
+            if self.worker_thread is not None:
+                self.worker_thread.join(timeout=3.0)
         self._save_current_paths_to_mode_state()
         config = self.config
         config["geometry"] = self.root.geometry()
@@ -3019,7 +3122,7 @@ class OptionsDialog(_ToplevelBase):
         self.resizable(False, False)
         self.configure(background=COLORS["canvas"])
         self.local_extension_vars = {
-            ext: tk.BooleanVar(value=parent.extension_vars[ext].get())
+            ext: tk.BooleanVar(master=self, value=parent.extension_vars[ext].get())
             for ext in DEFAULT_EXTENSIONS
         }
         self.local_filter_rules = _dedupe_filter_rules(

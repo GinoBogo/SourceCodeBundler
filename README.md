@@ -7,7 +7,7 @@ A versatile Python utility designed to merge multiple source code files into a s
 - **Merge Mode**: Recursively scans a directory and combines source files into a single text file.
 - **Split Mode**: Reconstructs the original file and directory structure from a bundled file.
 - **Patch Mode**: Applies standard diff/patch files to a target directory.
-- **Source Files Mode**: Manage a list of individual files with Add/Remove/Clear actions (bypasses extension/filter restrictions).
+- **Source Files Mode**: Manage a list of individual files with Add/Remove/Clear actions (bypasses extension restrictions; configured filters still apply).
 - **Language Support**: Automatically handles comment syntax for headers in Python (`.py`), Rust (`.rs`), C/C++ (`.c`, `.h`, `.cpp`, `.hpp`), CSS (`.css`), and TOML (`.toml`).
 - **GUI Interface**: Styled graphical interface built with Tkinter, including a menu bar, status bar, validation feedback, and background operations with cancellation.
 - **CLI Support**: Command-line interface for batch processing and automation.
@@ -130,12 +130,12 @@ python source_code_bundler.py --patch changes.patch /path/to/target --strip 2
 
 - Bundles include a commented header describing the format and reminding agents to preserve original file formatting.
 - The GUI uses a consistent light theme and enables Windows high-DPI awareness when available.
-- Merge and split operations run in the background; merges are atomic and clean up temporary output on cancellation. Split cancellation may leave files already written, and patch cancellation is best-effort.
+- Merge, split, and patch operations run in the background; merges are atomic and clean up temporary output on cancellation. Split cancellation may leave files already written; patch cancellation terminates the patch process.
 - An empty extension selection or no matching files raises an error instead of producing an empty bundle.
 - Output files located inside the source directory are excluded from the merge.
 - Source directories under hidden ancestors are supported; hidden subdirectories remain excluded.
 - Source lines that resemble bundle markers are escaped during merge and restored during split.
-- UTF-8, UTF-16, and UTF-32 files with BOMs are supported; bundles are always written as UTF-8.
+- UTF-8, UTF-16, and UTF-32 files with BOMs are supported; bundles are always written as UTF-8 and original encodings/BOMs are not restored on split.
 - Split mode rejects paths that escape the output directory through `..` or symlinks.
 
 ## Configuration
