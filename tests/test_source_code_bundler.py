@@ -11,6 +11,7 @@ Version: 1.1
 """
 
 import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -1319,11 +1320,11 @@ class TestRegressionFixes(unittest.TestCase):
         self._write(os.path.join(hidden_dir, "a.py"), "print('hidden')\n")
         bundle = os.path.join(self.test_dir, "bundle.py")
 
-        tokens = source_code_bundler.merge_source_folder(
+        result = source_code_bundler.merge_source_folder(
             hidden_dir, bundle, extensions=[".py"]
         )
 
-        self.assertGreater(tokens, 0)
+        self.assertGreater(result.token_estimate or 0, 0)
         with open(bundle, "r", encoding="utf-8") as f:
             content = f.read()
         self.assertIn("START FILE: project/a.py", content)
@@ -1848,6 +1849,114 @@ class TestGUIAndUIFeatures(unittest.TestCase):
         self.assertFalse(app.extension_vars[".py"].get())
         self.assertTrue(app.source_files_mode.get())
         self.assertEqual(app.filter_rules[0]["rule"], "*.log")
+
+
+class TestConsistencyFixes(unittest.TestCase):
+    def setUp(self):
+        self.test_dir = tempfile.mkdtemp()
+        self.src_dir = os.path.join(self.test_dir, "src")
+        os.makedirs(self.src_dir)
+        self.bundle_file = os.path.join(self.test_dir, "bundle.txt")
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir)
+
+    def _create_test_file(self, rel_path, content):
+        full_path = os.path.join(self.src_dir, rel_path)
+        os.makedirs(os.path.dirname(full_path), exist_ok=True)
+        with open(full_path, "w", encoding="utf-8", newline="") as f:
+            f.write(content)
+        return full_path
+
+    def test_merge_source_folder_accepts_all_when_extensions_none(self):
+        self._create_test_file("a.py", "print('a')\n")
+        self._create_test_file("b.xyz", "custom\n")
+        result = source_code_bundler.merge_source_folder(
+            self.src_dir, self.bundle_file, extensions=None, skip_hidden=True
+        )
+        self.assertIsInstance(result, source_code_bundler.OperationResult)
+        self.assertEqual(result.files_processed, 2)
+        with open(self.bundle_file, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("a.py", content)
+        self.assertIn("b.xyz", content)
+
+    def test_merge_source_files_respects_normalized_extensions(self):
+        py_file = self._create_test_file("a.py", "print('a')\n")
+        txt_file = self._create_test_file("b.txt", "hello\n")
+        result = source_code_bundler.merge_source_files(
+            [py_file, txt_file],
+            self.bundle_file,
+            extensions=[".PY"],
+        )
+        self.assertEqual(result.files_processed, 1)
+        with open(self.bundle_file, "r", encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("a.py", content)
+        self.assertNotIn("b.txt", content)
+
+    def test_merge_source_folder_normalizes_extensions(self):
+        self._create_test_file("a.py", "print('a')\n")
+        self._create_test_file("b.txt", "hello\n")
+        result = source_code_bundler.merge_source_folder(
+            self.src_dir, self.bundle_file, extensions=["PY", ".TXT"], skip_hidden=True
+        )
+        self.assertEqual(result.files_processed, 2)
+
+    def test_split_returns_operation_result_and_uses_warning_callback(self):
+        self._create_test_file("a.py", "print('a')\n")
+        source_code_bundler.merge_source_folder(
+            self.src_dir, self.bundle_file, extensions=[".py"], skip_hidden=True
+        )
+        warnings = []
+        result = source_code_bundler.split_source_code(
+            self.bundle_file,
+            os.path.join(self.test_dir, "out"),
+            warning_callback=warnings.append,
+        )
+        self.assertIsInstance(result, source_code_bundler.OperationResult)
+        self.assertEqual(result.mode, "split")
+        self.assertEqual(result.files_processed, 1)
+        self.assertEqual(warnings, [])
+
+    def test_cli_source_files_mode_respects_extensions(self):
+        py_file = self._create_test_file("a.py", "print('a')\n")
+        txt_file = self._create_test_file("b.txt", "hello\n")
+        out = os.path.join(self.test_dir, "out.txt")
+        with patch.object(
+            sys,
+            "argv",
+            [
+                "prog",
+                "--merge",
+                f"{py_file};{txt_file}",
+                out,
+                "--source-files",
+                "--extensions",
+                ".py",
+                "--quiet",
+            ],
+        ):
+            rc = source_code_bundler.run_cli()
+        self.assertEqual(rc, 0)
+        content = Path(out).read_text(encoding="utf-8")
+        self.assertIn("a.py", content)
+        self.assertNotIn("b.txt", content)
+
+    def test_cli_source_files_requires_merge(self):
+        with patch.object(sys, "argv", ["prog", "--split", "a", "b", "--source-files"]):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = source_code_bundler.run_cli()
+        self.assertEqual(rc, 1)
+        self.assertIn("--source-files can only be used with --merge", buf.getvalue())
+
+    def test_read_file_content_binary_raises_value_error(self):
+        bin_path = os.path.join(self.test_dir, "bin.dat")
+        with open(bin_path, "wb") as f:
+            f.write(b"\x00\x01\x02\x03\x04")
+        with self.assertRaises(ValueError):
+            source_code_bundler.read_file_content(Path(bin_path))
 
 
 if __name__ == "__main__":

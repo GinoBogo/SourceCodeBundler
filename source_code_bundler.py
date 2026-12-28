@@ -29,7 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from queue import Empty, Queue
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 try:
     import tkinter as tk
@@ -216,10 +216,40 @@ def _detect_bom_encoding(data: bytes) -> str | None:
     return None
 
 
-def _dedupe_filter_rules(rules: list[dict]) -> list[dict]:
+def _normalize_extensions(extensions: list[str] | None) -> list[str] | None:
+    """Normalizes extension values (lowercase, leading dot, deduped).
+
+    Returns None when no extension filter is requested.
+    """
+    if extensions is None:
+        return None
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for ext in extensions:
+        value = str(ext).strip().lower()
+        if not value:
+            continue
+        if not value.startswith("."):
+            value = f".{value}"
+        if value in seen:
+            continue
+        seen.add(value)
+        normalized.append(value)
+    return normalized
+
+
+def _warn(message: str, warning_callback: WarningCallback | None = None) -> None:
+    """Reports a warning to a callback or stdout."""
+    if warning_callback is not None:
+        warning_callback(message)
+    else:
+        print(message)
+
+
+def _dedupe_filter_rules(rules: list[dict[str, Any]]) -> list[FilterRule]:
     """Returns normalized filter rules with duplicates removed."""
-    seen = set()
-    result = []
+    seen: set[str] = set()
+    result: list[FilterRule] = []
     for rule in rules:
         normalized = str(rule.get("rule", "")).strip()
         key = normalized.lower()
@@ -303,12 +333,12 @@ def _is_binary_content(content: str) -> bool:
     return (non_printable_count / len(sample)) > 0.10
 
 
-def _matches_filter(path: Path, filters: list[dict] | None) -> bool:
+def _matches_filter(path: Path, filters: list[FilterRule] | None) -> bool:
     """Checks if path matches any active filter rule.
 
     Args:
         path: The file path to check.
-        filters: List of filter dictionaries.
+        filters: Filter rules.
 
     Returns:
         bool: True if the path matches a filter, False otherwise.
@@ -332,35 +362,40 @@ def _matches_filter(path: Path, filters: list[dict] | None) -> bool:
 
 
 def _collect_files(
-    source_path: Path, extensions: list[str], filters: list[dict] | None
+    source_path: Path,
+    extensions: list[str] | None,
+    filters: list[FilterRule] | None,
+    *,
+    skip_hidden: bool = False,
 ) -> list[Path]:
     """Collects files matching extensions and filters.
 
     Args:
         source_path: Root directory to scan.
-        extensions: List of allowed file extensions.
-        filters: List of filter dictionaries.
+        extensions: Allowed extensions (normalized). ``None`` accepts all extensions.
+        filters: Filter rules to exclude files/directories.
+        skip_hidden: Whether to skip hidden files/directories.
 
     Returns:
-        List[Path]: List of matching file paths.
+        list[Path]: Matching file paths.
     """
-    matching_files = []
+    matching_files: list[Path] = []
     for root, dirs, files in os.walk(source_path):
         root_path = Path(root)
         dirs[:] = sorted(
             dirname
             for dirname in dirs
-            if not dirname.startswith(".")
+            if (not skip_hidden or not dirname.startswith("."))
             and not _matches_filter(root_path / dirname, filters)
         )
         for filename in sorted(files):
             file_path = root_path / filename
             rel_parts = file_path.relative_to(source_path).parts
-            if any(part.startswith(".") for part in rel_parts):
+            if skip_hidden and any(part.startswith(".") for part in rel_parts):
                 continue
             if _matches_filter(file_path, filters):
                 continue
-            if file_path.suffix.lower() in extensions:
+            if extensions is None or file_path.suffix.lower() in extensions:
                 matching_files.append(file_path)
     return matching_files
 
@@ -397,12 +432,17 @@ def _get_markers(suffix: str, rel_path: str) -> dict:
     return markers
 
 
-def _resolve_split_path(output_dir: str, original_path_str: str) -> Path | None:
+def _resolve_split_path(
+    output_dir: str,
+    original_path_str: str,
+    warning_callback: WarningCallback | None = None,
+) -> Path | None:
     """Resolves and sanitizes the output path for splitting.
 
     Args:
         output_dir: Base output directory.
         original_path_str: Path string extracted from the bundle.
+        warning_callback: Optional warning callback.
 
     Returns:
         Optional[Path]: Resolved path if safe, None otherwise.
@@ -414,28 +454,33 @@ def _resolve_split_path(output_dir: str, original_path_str: str) -> Path | None:
 
         rel_path_str = str(posix_path)
         if os.path.isabs(rel_path_str):
-            print(f"Skipping absolute path: {original_path_str}")
+            _warn(f"Skipping absolute path: {original_path_str}", warning_callback)
             return None
 
         base_path = os.path.realpath(output_dir)
         full_path = os.path.realpath(os.path.join(base_path, rel_path_str))
 
         if os.path.commonpath([base_path, full_path]) != base_path:
-            print(f"Skipping unsafe path: {original_path_str}")
+            _warn(f"Skipping unsafe path: {original_path_str}", warning_callback)
             return None
 
         return Path(full_path)
     except (OSError, ValueError) as e:
-        print(f"Error processing path {original_path_str}: {e}")
+        _warn(f"Error processing path {original_path_str}: {e}", warning_callback)
         return None
 
 
-def _handle_file_collision(target_path: Path, overwrite: bool) -> Path:
+def _handle_file_collision(
+    target_path: Path,
+    overwrite: bool,
+    warning_callback: WarningCallback | None = None,
+) -> Path:
     """Handles duplicate filenames by renaming or overwriting.
 
     Args:
         target_path: The intended file path.
         overwrite: Whether to overwrite existing files.
+        warning_callback: Optional warning callback.
 
     Returns:
         Path: The final path to write to (may be renamed).
@@ -456,12 +501,16 @@ def _handle_file_collision(target_path: Path, overwrite: bool) -> Path:
             target_path = target_path.with_name(f"{stem}_{counter}{suffix}")
             counter += 1
         if was_directory:
-            print(
+            _warn(
                 "Target path is a directory and cannot be overwritten. "
-                f"Renamed to: {target_path.name}"
+                f"Renamed to: {target_path.name}",
+                warning_callback,
             )
         else:
-            print(f"Duplicate filename detected. Renamed to: {target_path.name}")
+            _warn(
+                f"Duplicate filename detected. Renamed to: {target_path.name}",
+                warning_callback,
+            )
     return target_path
 
 
@@ -480,6 +529,7 @@ def read_file_content(
 
     Raises:
         UnicodeDecodeError: If file cannot be decoded with supported encodings.
+        ValueError: If decoded content appears to be binary.
     """
     bom_encoding = None
     with contextlib.suppress(OSError), file_path.open("rb") as raw_file:
@@ -492,7 +542,7 @@ def read_file_content(
     for encoding in encodings:
         try:
             with file_path.open("r", encoding=encoding, newline="") as f:
-                chunks = []
+                chunks: list[str] = []
                 while True:
                     chunk = f.read(65536)
                     if not chunk:
@@ -502,9 +552,9 @@ def read_file_content(
                     chunks.append(chunk)
                 content = "".join(chunks)
                 if _is_binary_content(content):
-                    raise ValueError("Binary content detected")
+                    raise ValueError(f"Binary content detected: {file_path.name}")
                 return content
-        except (UnicodeDecodeError, ValueError):
+        except UnicodeDecodeError:
             continue
     raise UnicodeDecodeError(
         "utf-8", b"", 0, 1, "Failed to decode with supported encodings"
@@ -513,6 +563,31 @@ def read_file_content(
 
 # ==============================================================================
 # Core Logic Functions
+
+
+class FilterRule(TypedDict):
+    """A file/directory exclusion rule."""
+
+    rule: str
+    active: bool
+
+
+ProgressCallback = Callable[[int, int], None]
+WarningCallback = Callable[[str], None]
+
+
+class OperationCancelled(Exception):
+    """Raised to stop an ongoing operation."""
+
+
+@dataclass
+class OperationResult:
+    """Summary returned by bundler operations."""
+
+    mode: str
+    output_path: str
+    files_processed: int = 0
+    token_estimate: int | None = None
 
 
 @dataclass
@@ -526,6 +601,7 @@ class _PreparedEntry:
     entry: _BundleEntry
     size_str: str | None
     lines: int
+    content: str | None
     error: Exception | None
 
 
@@ -533,8 +609,8 @@ def _prepare_entries(
     entries: list[_BundleEntry],
     cancel_check: Callable[[], bool] | None = None,
 ) -> tuple[list[_PreparedEntry], int, int]:
-    """Reads entries and computes index statistics."""
-    prepared = []
+    """Reads entries once and computes index statistics."""
+    prepared: list[_PreparedEntry] = []
     max_size_len = 0
     max_lines_len = 0
     for entry in entries:
@@ -545,11 +621,11 @@ def _prepare_entries(
             size_kb = len(content.encode("utf-8")) / 1024
             lines = len(content.splitlines())
             size_str = f"{size_kb:.1f}"
-            prepared.append(_PreparedEntry(entry, size_str, lines, None))
+            prepared.append(_PreparedEntry(entry, size_str, lines, content, None))
             max_size_len = max(max_size_len, len(size_str))
             max_lines_len = max(max_lines_len, len(str(lines)))
-        except (OSError, UnicodeError) as e:
-            prepared.append(_PreparedEntry(entry, None, 0, e))
+        except (OSError, UnicodeError, ValueError) as e:
+            prepared.append(_PreparedEntry(entry, None, 0, None, e))
     return prepared, max_size_len, max_lines_len
 
 
@@ -558,7 +634,7 @@ def _write_bundle(
     prepared_entries: list[_PreparedEntry],
     max_size_len: int,
     max_lines_len: int,
-    progress_callback: Callable | None = None,
+    progress_callback: ProgressCallback | None = None,
     cancel_check: Callable[[], bool] | None = None,
 ) -> int:
     """Writes the bundle atomically and returns the estimated token count."""
@@ -625,9 +701,8 @@ def _write_bundle(
             for index, prepared in enumerate(prepared_entries, 1):
                 if cancel_check and cancel_check():
                     raise OperationCancelled()
-                file_path = prepared.entry.path
                 display_path = prepared.entry.display_path
-                suffix = file_path.suffix.lower()
+                suffix = prepared.entry.path.suffix.lower()
                 markers = _get_markers(suffix, display_path)
 
                 try:
@@ -635,11 +710,10 @@ def _write_bundle(
                     outfile.write(s)
                     total_chars += len(s)
 
-                    error = prepared.error
-                    if error:
-                        raise error
-                    content = read_file_content(file_path, cancel_check=cancel_check)
-                    content = _escape_content(content)
+                    if prepared.error is not None:
+                        raise prepared.error
+
+                    content = _escape_content(prepared.content or "")
                     outfile.write(content)
                     total_chars += len(content)
                     if content and not content.endswith(("\n", "\r")):
@@ -650,17 +724,17 @@ def _write_bundle(
                     outfile.write(s)
                     total_chars += len(s)
 
-                except (OSError, UnicodeError) as e:
-                    error_msg = (
-                        (
-                            "Cannot read file (binary or unsupported encoding)"
-                            if isinstance(e, UnicodeDecodeError)
-                            else str(e)
-                        )
-                        .replace("\r", " ")
-                        .replace("\n", " ")
+                except (OSError, UnicodeError, ValueError) as e:
+                    if isinstance(e, (UnicodeDecodeError, ValueError)):
+                        error_msg = "Cannot read file (binary or unsupported encoding)"
+                    else:
+                        error_msg = str(e)
+                    error_msg = error_msg.replace("\r", " ").replace("\n", " ")
+                    s = (
+                        f"{markers['err_start']}\n"
+                        f"{markers['err_msg_prefix']} {error_msg}{markers['err_msg_suffix']}\n"
+                        f"{markers['err_end']}\n\n"
                     )
-                    s = f"{markers['err_start']}\n{markers['err_msg_prefix']} {error_msg}{markers['err_msg_suffix']}\n{markers['err_end']}\n\n"
                     outfile.write(s)
                     total_chars += len(s)
 
@@ -681,30 +755,37 @@ def merge_source_files(
     source_files: list[str],
     output_file: str,
     extensions: list[str] | None = None,
-    filters: list[dict] | None = None,
-    progress_callback: Callable | None = None,
+    filters: list[FilterRule] | None = None,
+    progress_callback: ProgressCallback | None = None,
     cancel_check: Callable[[], bool] | None = None,
-) -> int:
+    *,
+    skip_hidden: bool = False,
+    warning_callback: WarningCallback | None = None,
+) -> OperationResult:
     """Combines multiple source files into a single file.
 
     Args:
         source_files: List of file paths to combine.
         output_file: Path to the output combined file.
-        extensions: Allowed extensions. ``None`` accepts all extensions;
+        extensions: Allowed extensions (normalized). ``None`` accepts all extensions;
             an empty list matches no files.
-        filters: List of filter rules to exclude files/directories.
+        filters: Filter rules to exclude files/directories.
         progress_callback: Optional callback for progress updates (current, total).
         cancel_check: Optional callback returning True to abort the operation.
+        skip_hidden: Whether to skip hidden files.
+        warning_callback: Optional warning callback.
 
     Returns:
-        int: Estimated number of tokens for the bundled content.
+        OperationResult: Merge summary.
     """
     output_path = Path(output_file)
     output_real = output_path.resolve()
+    extensions = _normalize_extensions(extensions)
+    filters = _dedupe_filter_rules(filters or [])
 
     valid_files: list[Path] = []
-    filtered_files = []
-    wrong_extension_files = []
+    filtered_files: list[str] = []
+    wrong_extension_files: list[str] = []
 
     for file_path_str in source_files:
         if not file_path_str.strip():
@@ -714,12 +795,14 @@ def merge_source_files(
             continue
         if file_path.resolve() == output_real:
             continue
+        if skip_hidden and any(part.startswith(".") for part in file_path.parts):
+            continue
 
         if extensions is not None and file_path.suffix.lower() not in extensions:
             wrong_extension_files.append(str(file_path))
             continue
 
-        if filters is not None and filters and _matches_filter(file_path, filters):
+        if filters and _matches_filter(file_path, filters):
             filtered_files.append(str(file_path))
             continue
 
@@ -732,12 +815,12 @@ def merge_source_files(
             error_msg += "\n\nFiles with unsupported extensions: " + ", ".join(
                 wrong_extension_files
             )
-            error_msg += "\n\nTo include these files, go to Options and enable the corresponding file extensions."
-        if filters is not None and filtered_files:
-            error_msg += "\n\nFiles filtered out: " + ", ".join(filtered_files)
             error_msg += (
-                "\n\nTo include these files, go to Options and adjust the filter rules."
+                "\n\nTo include these files, adjust the extension filter/options."
             )
+        if filters and filtered_files:
+            error_msg += "\n\nFiles filtered out: " + ", ".join(filtered_files)
+            error_msg += "\n\nTo include these files, adjust the filter rules."
         if not source_files or all(not f.strip() for f in source_files):
             error_msg = "No files selected."
         raise ValueError(error_msg)
@@ -750,7 +833,7 @@ def merge_source_files(
     prepared, max_size_len, max_lines_len = _prepare_entries(
         entries, cancel_check=cancel_check
     )
-    return _write_bundle(
+    token_estimate = _write_bundle(
         output_path,
         prepared,
         max_size_len,
@@ -758,32 +841,49 @@ def merge_source_files(
         progress_callback,
         cancel_check=cancel_check,
     )
+    for prepared_entry in prepared:
+        if prepared_entry.error is not None:
+            _warn(
+                f"Warning: Could not read file {prepared_entry.entry.path}: {prepared_entry.error}",
+                warning_callback,
+            )
+    return OperationResult(
+        mode="merge",
+        output_path=str(output_path),
+        files_processed=total_files,
+        token_estimate=token_estimate,
+    )
 
 
 def merge_source_folder(
     source_dir: str,
     output_file: str,
     extensions: list[str] | None = None,
-    filters: list[dict] | None = None,
-    progress_callback: Callable | None = None,
+    filters: list[FilterRule] | None = None,
+    progress_callback: ProgressCallback | None = None,
     cancel_check: Callable[[], bool] | None = None,
-) -> int:
+    *,
+    skip_hidden: bool = True,
+    warning_callback: WarningCallback | None = None,
+) -> OperationResult:
     """Recursively scans a directory and combines source files.
 
     Args:
         source_dir: Directory to scan for source files.
         output_file: Path to the output combined file.
-        extensions: Allowed extensions. ``None`` uses ``DEFAULT_EXTENSIONS``;
+        extensions: Allowed extensions (normalized). ``None`` accepts all extensions;
             an empty list matches no files.
-        filters: List of filter rules to exclude files/directories.
+        filters: Filter rules to exclude files/directories.
         progress_callback: Optional callback for progress updates (current, total).
         cancel_check: Optional callback returning True to abort the operation.
+        skip_hidden: Whether to skip hidden files/directories.
+        warning_callback: Optional warning callback.
 
     Returns:
-        int: Estimated number of tokens for the bundled content.
+        OperationResult: Merge summary.
     """
-    if extensions is None:
-        extensions = DEFAULT_EXTENSIONS
+    extensions = _normalize_extensions(extensions)
+    filters = _dedupe_filter_rules(filters or [])
 
     source_path = Path(source_dir).resolve()
     if not source_path.exists():
@@ -796,7 +896,9 @@ def merge_source_folder(
 
     matching_files = [
         file_path
-        for file_path in _collect_files(source_path, extensions, filters)
+        for file_path in _collect_files(
+            source_path, extensions, filters, skip_hidden=skip_hidden
+        )
         if file_path.resolve() != output_real
     ]
 
@@ -825,7 +927,7 @@ def merge_source_folder(
     prepared, max_size_len, max_lines_len = _prepare_entries(
         file_entries, cancel_check=cancel_check
     )
-    return _write_bundle(
+    token_estimate = _write_bundle(
         output_path,
         prepared,
         max_size_len,
@@ -833,34 +935,54 @@ def merge_source_folder(
         progress_callback,
         cancel_check=cancel_check,
     )
+    for prepared_entry in prepared:
+        if prepared_entry.error is not None:
+            _warn(
+                f"Warning: Could not read file {prepared_entry.entry.path}: {prepared_entry.error}",
+                warning_callback,
+            )
+    return OperationResult(
+        mode="merge",
+        output_path=str(output_path),
+        files_processed=len(file_entries),
+        token_estimate=token_estimate,
+    )
 
 
 def split_source_code(
     source_file: str,
     output_dir: str,
     overwrite: bool = False,
-    filters: list[dict] | None = None,
-    progress_callback: Callable | None = None,
+    filters: list[FilterRule] | None = None,
+    progress_callback: ProgressCallback | None = None,
     cancel_check: Callable[[], bool] | None = None,
-) -> None:
+    *,
+    warning_callback: WarningCallback | None = None,
+) -> OperationResult:
     """Reconstructs individual source files from a combined file.
 
     Args:
         source_file: Combined source file to split.
         output_dir: Directory where individual files will be created.
         overwrite: If True, overwrite existing files instead of renaming.
-        filters: List of filter rules to exclude files/directories.
+        filters: Filter rules to exclude files/directories.
         progress_callback: Optional callback for progress updates (current, total).
         cancel_check: Optional callback returning True to abort the operation.
+        warning_callback: Optional warning callback.
+
+    Returns:
+        OperationResult: Split summary.
     """
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
+    filters = _dedupe_filter_rules(filters or [])
 
     source_path = Path(source_file)
     total_bytes = source_path.stat().st_size
     bytes_read = 0
     current_file = None
     skip_error_block = False
+    files_written = 0
 
     try:
         with source_path.open("r", encoding="utf-8", newline="") as f:
@@ -886,22 +1008,35 @@ def split_source_code(
                         current_file = None
 
                     original_path_str = start_match.group(2)
-                    target_path = _resolve_split_path(output_dir, original_path_str)
+                    target_path = _resolve_split_path(
+                        output_dir, original_path_str, warning_callback=warning_callback
+                    )
 
                     if target_path:
                         if _matches_filter(target_path, filters):
-                            print(f"Skipping filtered path: {original_path_str}")
+                            _warn(
+                                f"Skipping filtered path: {original_path_str}",
+                                warning_callback,
+                            )
                             current_file = None
                             continue
 
                         try:
                             target_path.parent.mkdir(parents=True, exist_ok=True)
-                            target_path = _handle_file_collision(target_path, overwrite)
+                            target_path = _handle_file_collision(
+                                target_path,
+                                overwrite,
+                                warning_callback=warning_callback,
+                            )
                             current_file = target_path.open(
                                 "w", encoding="utf-8", newline=""
                             )
+                            files_written += 1
                         except (OSError, RuntimeError, ValueError) as e:
-                            print(f"Error creating file {target_path}: {e}")
+                            _warn(
+                                f"Error creating file {target_path}: {e}",
+                                warning_callback,
+                            )
                             current_file = None
                     else:
                         current_file = None
@@ -932,15 +1067,18 @@ def split_source_code(
 
     if progress_callback:
         progress_callback(total_bytes, total_bytes)
+    return OperationResult(
+        mode="split", output_path=str(output_path), files_processed=files_written
+    )
 
 
 def apply_patch(
     patch_file: str,
     target_dir: str,
-    progress_callback: Callable | None = None,
+    progress_callback: ProgressCallback | None = None,
     strip: int = 0,
     cancel_check: Callable[[], bool] | None = None,
-) -> None:
+) -> OperationResult:
     """Applies a patch file to the target directory using the system 'patch' command.
 
     Args:
@@ -949,6 +1087,9 @@ def apply_patch(
         progress_callback: Optional callback for progress updates.
         strip: Number of leading path components to strip (-p<strip>).
         cancel_check: Optional callback returning True to abort the operation.
+
+    Returns:
+        OperationResult: Patch summary.
 
     Raises:
         FileNotFoundError: If 'patch' command is missing.
@@ -1009,14 +1150,11 @@ def apply_patch(
 
     if progress_callback:
         progress_callback(100, 100)
+    return OperationResult(mode="patch", output_path=str(target_dir), files_processed=1)
 
 
 # ==============================================================================
 # GUI Helper Functions
-
-
-class OperationCancelled(Exception):
-    """Raised to stop an ongoing operation from a progress callback."""
 
 
 def _pick_font_family(root: tk.Tk) -> str:
@@ -1731,57 +1869,73 @@ class GMessageBox:
         )
 
 
-def select_directory(title: str = "Select Directory") -> str:
+def select_directory(
+    title: str = "Select Directory", parent: tk.Misc | None = None
+) -> str:
     """Opens a directory selection dialog.
 
     Args:
         title: Dialog window title.
+        parent: Optional parent window.
 
     Returns:
         str: Selected directory path or empty string if canceled.
     """
-    return filedialog.askdirectory(title=title)
+    return filedialog.askdirectory(title=title, parent=parent)
 
 
-def select_file(title: str = "Select File", filetypes: list | None = None) -> str:
+def select_file(
+    title: str = "Select File",
+    filetypes: list[tuple[str, str]] | None = None,
+    parent: tk.Misc | None = None,
+) -> str:
     """Opens a file selection dialog.
 
     Args:
         title: Dialog window title.
         filetypes: List of file type tuples [(description, pattern)].
+        parent: Optional parent window.
 
     Returns:
         str: Selected file path or empty string if canceled.
     """
-    return filedialog.askopenfilename(title=title, filetypes=filetypes)
+    return filedialog.askopenfilename(title=title, filetypes=filetypes, parent=parent)
 
 
 def select_files(
-    title: str = "Select Files", filetypes: list | None = None
-) -> list[str]:
+    title: str = "Select Files",
+    filetypes: list[tuple[str, str]] | None = None,
+    parent: tk.Misc | None = None,
+) -> tuple[str, ...] | list[str]:
     """Opens a file selection dialog that allows multiple file selection.
 
     Args:
         title: Dialog window title.
         filetypes: List of file type tuples [(description, pattern)].
+        parent: Optional parent window.
 
     Returns:
         List[str]: List of selected file paths or empty list if canceled.
     """
-    return filedialog.askopenfilenames(title=title, filetypes=filetypes)
+    return filedialog.askopenfilenames(title=title, filetypes=filetypes, parent=parent)
 
 
-def save_file_dialog(title: str = "Save File", filetypes: list | None = None) -> str:
+def save_file_dialog(
+    title: str = "Save File",
+    filetypes: list[tuple[str, str]] | None = None,
+    parent: tk.Misc | None = None,
+) -> str:
     """Opens a save file dialog.
 
     Args:
         title: Dialog window title.
         filetypes: List of file type tuples [(description, pattern)].
+        parent: Optional parent window.
 
     Returns:
         str: Selected save path or empty string if canceled.
     """
-    return filedialog.asksaveasfilename(title=title, filetypes=filetypes)
+    return filedialog.asksaveasfilename(title=title, filetypes=filetypes, parent=parent)
 
 
 def _create_rule_input_dialog(
@@ -1906,14 +2060,18 @@ def run_cli() -> int:
     parser.add_argument(
         "--extensions",
         nargs="+",
-        default=DEFAULT_EXTENSIONS,
-        help=f"List of file extensions to include (default: {' '.join(DEFAULT_EXTENSIONS)})",
+        default=None,
+        help=(
+            "List of file extensions to include. "
+            f"Default for folder merge: {' '.join(DEFAULT_EXTENSIONS)}. "
+            "Source-files mode accepts all selected files unless this is set."
+        ),
     )
 
     parser.add_argument(
         "--source-files",
         action="store_true",
-        help="Interpret the --merge source as semicolon-separated file paths",
+        help="Interpret the --merge source as semicolon-separated file paths (merge mode only)",
     )
 
     parser.add_argument(
@@ -1935,6 +2093,10 @@ def run_cli() -> int:
         if not args.quiet:
             print(message)
 
+    if args.source_files and not args.merge:
+        print("Error: --source-files can only be used with --merge.")
+        return 1
+
     if args.merge:
         source, output = args.merge
         output_path = Path(output)
@@ -1947,12 +2109,28 @@ def run_cli() -> int:
         info(f"Merging files from '{source}' to '{output}'...")
         try:
             if args.source_files:
-                tokens = merge_source_files(
-                    source.split(";"), output, extensions=None, filters=None
+                extensions = _normalize_extensions(args.extensions)
+                result = merge_source_files(
+                    source.split(";"),
+                    output,
+                    extensions=extensions,
+                    filters=None,
+                    skip_hidden=False,
                 )
             else:
-                tokens = merge_source_folder(source, output, extensions=args.extensions)
-            info(f"Merge completed successfully. Approx. tokens: {tokens}")
+                extensions = _normalize_extensions(args.extensions)
+                if extensions is None:
+                    extensions = list(DEFAULT_EXTENSIONS)
+                result = merge_source_folder(
+                    source,
+                    output,
+                    extensions=extensions,
+                    skip_hidden=True,
+                )
+            info(
+                "Merge completed successfully. "
+                f"Files: {result.files_processed}. Approx. tokens: {result.token_estimate}"
+            )
             return 0
         except Exception as e:  # noqa: BLE001
             print(f"Error during merge: {e}")
@@ -1961,8 +2139,8 @@ def run_cli() -> int:
         source, output = args.split
         info(f"Splitting files from '{source}' to '{output}'...")
         try:
-            split_source_code(source, output, overwrite=args.overwrite)
-            info("Split completed successfully.")
+            result = split_source_code(source, output, overwrite=args.overwrite)
+            info(f"Split completed successfully. Files: {result.files_processed}.")
             return 0
         except Exception as e:  # noqa: BLE001
             print(f"Error during split: {e}")
@@ -2488,7 +2666,9 @@ class BundlerGUI:
         _set_button_enabled(self.clear_files_button, bool(files))
 
     def add_source_files(self) -> None:
-        selected = select_files("Select Source Files", self._filetypes)
+        selected = select_files(
+            "Select Source Files", self._filetypes, parent=self.root
+        )
         if not selected:
             return
         files = self.mode_state["merge"]["source_files"]
@@ -2648,11 +2828,14 @@ class BundlerGUI:
             selected = select_file(
                 "Select Patch File",
                 [("Patch files", "*.patch *.diff"), ("All files", "*.*")],
+                parent=self.root,
             )
         elif self.current_mode == "split":
-            selected = select_file("Select Bundled Source File", self._filetypes)
+            selected = select_file(
+                "Select Bundled Source File", self._filetypes, parent=self.root
+            )
         else:
-            selected = select_directory("Select Source Directory")
+            selected = select_directory("Select Source Directory", parent=self.root)
         if selected:
             self.source_var.set(selected)
 
@@ -2663,9 +2846,11 @@ class BundlerGUI:
                 if self.current_mode == "split"
                 else "Select Target Directory"
             )
-            selected = select_directory(title)
+            selected = select_directory(title, parent=self.root)
         else:
-            selected = save_file_dialog("Save Bundled Output", self._filetypes)
+            selected = save_file_dialog(
+                "Save Bundled Output", self._filetypes, parent=self.root
+            )
         if selected:
             self.dest_var.set(selected)
 
@@ -2699,6 +2884,10 @@ class BundlerGUI:
         self._set_status("Starting operation…", "info")
         self.progress_queue = Queue()
         cancel_check = self.cancel_event.is_set
+        warnings: list[str] = []
+
+        def warning_callback(message: str) -> None:
+            warnings.append(message)
 
         def progress_callback(current: int, total: int) -> None:
             if self.cancel_event.is_set():
@@ -2707,18 +2896,19 @@ class BundlerGUI:
 
         def worker() -> None:
             try:
-                result = None
+                result: OperationResult | None = None
                 if mode == "split":
-                    split_source_code(
+                    result = split_source_code(
                         src,
                         dst,
                         overwrite=current_overwrite,
                         filters=current_filters,
                         progress_callback=progress_callback,
                         cancel_check=cancel_check,
+                        warning_callback=warning_callback,
                     )
                 elif mode == "patch":
-                    apply_patch(
+                    result = apply_patch(
                         src,
                         dst,
                         progress_callback=progress_callback,
@@ -2732,6 +2922,8 @@ class BundlerGUI:
                         filters=current_filters,
                         progress_callback=progress_callback,
                         cancel_check=cancel_check,
+                        skip_hidden=False,
+                        warning_callback=warning_callback,
                     )
                 else:
                     result = merge_source_folder(
@@ -2741,8 +2933,10 @@ class BundlerGUI:
                         filters=current_filters,
                         progress_callback=progress_callback,
                         cancel_check=cancel_check,
+                        skip_hidden=True,
+                        warning_callback=warning_callback,
                     )
-                self.progress_queue.put(("done", mode, dst, result))
+                self.progress_queue.put(("done", mode, dst, result, list(warnings)))
             except OperationCancelled:
                 self.progress_queue.put(("cancelled",))
             except Exception as error:  # noqa: BLE001
@@ -2764,18 +2958,29 @@ class BundlerGUI:
                 _, current, total = message
                 self._update_progress(current, total)
             elif kind == "done":
-                _, done_mode, done_dst, result = message
+                _, done_mode, done_dst, result, warnings = message
                 self._record_history(done_mode, self._operation_source, done_dst)
                 self._finish_operation()
                 if done_mode == "split":
-                    summary = f"Successfully split source code into:\n{done_dst}"
+                    files_count = result.files_processed if result else 0
+                    summary = (
+                        f"Successfully split source code into:\n{done_dst}\n\n"
+                        f"Files: {files_count}"
+                    )
                 elif done_mode == "patch":
                     summary = "Patch applied successfully."
                 else:
+                    token_estimate = result.token_estimate if result else 0
+                    files_count = result.files_processed if result else 0
                     summary = (
                         f"Successfully bundled source code into:\n{done_dst}\n\n"
-                        f"Approx. tokens: {result}"
+                        f"Files: {files_count}\n"
+                        f"Approx. tokens: {token_estimate}"
                     )
+                if warnings:
+                    summary += "\n\nWarnings:\n" + "\n".join(warnings[:10])
+                    if len(warnings) > 10:
+                        summary += f"\n... ({len(warnings) - 10} more)"
                 self._set_status("Operation completed.", "success")
                 self._show_completion("Operation Complete", summary, done_dst)
                 return
@@ -2907,10 +3112,10 @@ class BundlerGUI:
         self._set_status("History cleared.", "info")
 
     def open_project(self) -> None:
-        filename = filedialog.askopenfilename(
+        filename = select_file(
+            "Open Project File",
+            [("JSON files", "*.json"), ("All files", "*.*")],
             parent=self.root,
-            title="Open Project File",
-            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
         )
         if filename:
             self.open_project_file(filename)
