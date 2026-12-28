@@ -8,7 +8,7 @@ languages with appropriate comment syntax for headers.
 
 Author: Gino Bogo
 License: MIT
-Version: 1.1
+Version: 2.0
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ GUI_UNCHECKED_CHAR = "☐"
 FILE_ENCODINGS     = ["utf-8", "cp1252", "latin-1"]
 BUTTON_WIDTH       = 10
 FIELD_LABEL_WIDTH  = 14
-VERSION            = "1.1"
+VERSION            = "2.0"
 
 COLORS = {
     "canvas": "#F4F6FA",
