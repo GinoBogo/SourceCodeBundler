@@ -52,7 +52,7 @@ GUI_CHECKED_CHAR   = "✓"
 GUI_UNCHECKED_CHAR = "☐"
 FILE_ENCODINGS     = ["utf-8", "cp1252", "latin-1"]
 BUTTON_WIDTH       = 10
-FIELD_LABEL_WIDTH  = 18
+FIELD_LABEL_WIDTH  = 14
 VERSION            = "1.1"
 
 COLORS = {
@@ -2333,10 +2333,11 @@ class BundlerGUI:
         paths_card = ttk.Frame(main, style="Card.TFrame", padding=12)
         paths_card.grid(row=2, column=0, sticky="nsew", pady=(0, 12))
         paths_card.columnconfigure(0, weight=1)
-        paths_card.rowconfigure(0, weight=1)
+        paths_card.rowconfigure(1, weight=0)
+        self.paths_card = paths_card
 
         self.source_row = ttk.Frame(paths_card, style="Surface.TFrame")
-        self.source_row.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        self.source_row.grid(row=0, column=0, sticky="new", pady=(0, 10))
         self.source_row.columnconfigure(1, weight=1)
         self.source_label = ttk.Label(
             self.source_row,
@@ -2362,7 +2363,7 @@ class BundlerGUI:
         self.source_button.grid(row=0, column=2, padx=(8, 0))
 
         self.files_panel = ttk.Frame(paths_card, style="Surface.TFrame")
-        self.files_panel.grid(row=0, column=0, sticky="nsew", pady=(0, 10))
+        self.files_panel.grid(row=1, column=0, sticky="nsew", pady=(0, 10))
         files_header = ttk.Frame(self.files_panel, style="Surface.TFrame")
         files_header.pack(fill=tk.X, pady=(0, 6))
         ttk.Label(files_header, text="Source Files", style="Section.TLabel").pack(
@@ -2429,7 +2430,7 @@ class BundlerGUI:
         )
 
         self.destination_row = ttk.Frame(paths_card, style="Surface.TFrame")
-        self.destination_row.grid(row=1, column=0, sticky="ew")
+        self.destination_row.grid(row=2, column=0, sticky="ew")
         self.destination_row.columnconfigure(1, weight=1)
         self.destination_label = ttk.Label(
             self.destination_row,
@@ -2629,10 +2630,12 @@ class BundlerGUI:
         if mode == "merge" and self.source_files_mode.get():
             self.source_row.grid_remove()
             self.files_panel.grid()
+            self.paths_card.rowconfigure(1, weight=1)
             self.refresh_files_tree()
         else:
             self.files_panel.grid_remove()
             self.source_row.grid()
+            self.paths_card.rowconfigure(1, weight=0)
 
         self._update_summary()
 
