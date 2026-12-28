@@ -1320,19 +1320,23 @@ def configure_styles(root: tk.Tk) -> None:
     )
     style.configure(
         "Mode.Toolbutton",
-        background=COLORS["surface_alt"],
+        background=COLORS["surface"],
         foreground=COLORS["text"],
         bordercolor=COLORS["border"],
+        lightcolor=COLORS["border"],
+        darkcolor=COLORS["border"],
+        borderwidth=1,
+        relief="solid",
         padding=(12, 8),
         font=base,
     )
     style.map(
         "Mode.Toolbutton",
-        background=[
+        bordercolor=[
             ("selected", COLORS["primary"]),
-            ("active", COLORS["border"]),
+            ("disabled", COLORS["disabled"]),
         ],
-        foreground=[("selected", "#FFFFFF")],
+        foreground=[("selected", COLORS["primary"]), ("disabled", COLORS["disabled"])],
     )
     style.configure(
         "TEntry",
@@ -1411,6 +1415,31 @@ def configure_styles(root: tk.Tk) -> None:
         thickness=12,
     )
 
+    style.layout(
+        "Vertical.TScrollbar",
+        [
+            (
+                "Vertical.Scrollbar.trough",
+                {
+                    "sticky": "ns",
+                    "children": [
+                        ("Vertical.Scrollbar.thumb", {"expand": True, "sticky": "nswe"})
+                    ],
+                },
+            )
+        ],
+    )
+    style.configure(
+        "Vertical.TScrollbar",
+        width=8,
+        borderwidth=0,
+        background=COLORS["border"],
+        troughcolor=COLORS["surface"],
+        bordercolor=COLORS["surface"],
+        lightcolor=COLORS["border"],
+        darkcolor=COLORS["border"],
+    )
+
 
 def _open_path(path: str) -> None:
     """Opens a file or folder in the platform file manager."""
@@ -1482,7 +1511,7 @@ def create_styled_button(
     if width is None:
         width = BUTTON_WIDTH
 
-    return ttk.Button(
+    return ChamferButton(
         parent, text=text, command=command, width=width, cursor="hand2", **kwargs
     )
 
@@ -1503,6 +1532,149 @@ def get_checkbox_char(is_checked: bool) -> str:
         str: Checkbox character (✓ or ☐).
     """
     return GUI_CHECKED_CHAR if is_checked else GUI_UNCHECKED_CHAR
+
+
+if tk is not None:
+
+    class GButton(tk.Canvas):
+        def __init__(
+            self,
+            parent,
+            text,
+            command=None,
+            cut=10,
+            width=110,
+            height=36,
+            fill="#2563EB",
+            hover="#1D4ED8",
+            pressed="#1E40AF",
+            fg="#FFFFFF",
+            bg="#F4F6FA",
+            font=("Segoe UI", 10),
+        ):
+            super().__init__(
+                parent,
+                width=width,
+                height=height,
+                bg=bg,
+                bd=0,
+                highlightthickness=0,
+                takefocus=1,
+                cursor="hand2",
+            )
+            self.command = command
+            self.cut = cut
+            self.colors = {"normal": fill, "hover": hover, "pressed": pressed}
+            self.fg = fg
+            self.enabled = True
+            self.inside = self.down = self.focused = False
+            self.font = tkfont.Font(self, font=font)
+            self.shape = self.create_polygon(0, 0, 0, 0, 0, 0)
+            self.label = self.create_text(0, 0, text=text, font=self.font)
+            self.bind("<Configure>", lambda e: self._draw())
+            self.bind("<Enter>", lambda e: self._set(inside=True))
+            self.bind("<Leave>", lambda e: self._set(inside=False))
+            self.bind("<ButtonPress-1>", lambda e: self._set(down=True))
+            self.bind("<ButtonRelease-1>", self._release)
+            self.bind("<FocusIn>", lambda e: self._set(focused=True))
+            self.bind("<FocusOut>", lambda e: self._set(focused=False))
+            self.bind("<Return>", lambda e: self.invoke())
+            self.bind("<space>", lambda e: self.invoke())
+            self._draw()
+
+        def _set(self, **changes):
+            self.__dict__.update(changes)
+            self._draw()
+
+        def _draw(self):
+            # Use the real size once shown, the requested size before that.
+            w = self.winfo_width() if self.winfo_width() > 1 else int(self["width"])
+            h = self.winfo_height() if self.winfo_height() > 1 else int(self["height"])
+            r, b, c = w - 1, h - 1, self.cut
+            self.coords(self.shape, c, 0, r, 0, r, b - c, r - c, b, 0, b, 0, c)
+            if not self.enabled:
+                color = "#94A3B8"
+            elif self.down and self.inside:
+                color = self.colors["pressed"]
+            elif self.inside:
+                color = self.colors["hover"]
+            else:
+                color = self.colors["normal"]
+            outline = "#0F172A" if self.focused else color
+            self.itemconfigure(self.shape, fill=color, outline=outline)
+            self.coords(self.label, w / 2, h / 2)
+            self.itemconfigure(self.label, fill=self.fg if self.enabled else "#FFFFFF")
+
+        def _release(self, event):
+            clicked = self.down and self.inside
+            self._set(down=False)
+            if clicked:
+                self.invoke()
+
+        def invoke(self):
+            if self.enabled and self.command:
+                self.command()
+
+        # Same calls the bundler already makes on its ttk buttons.
+        def state(self, flags):
+            if "disabled" in flags:
+                self.enabled, self.down = False, False
+            elif "!disabled" in flags:
+                self.enabled = True
+            super().configure(cursor="hand2" if self.enabled else "")
+            self._draw()
+
+        def configure(self, cnf=None, **kw):
+            text = kw.pop("text", None)
+            if text is not None:
+                self.itemconfigure(self.label, text=text)
+                if not kw and cnf is None:
+                    return None
+            return super().configure(cnf, **kw)
+
+        def cget(self, key):
+            if key == "text":
+                return self.itemcget(self.label, "text")
+            return super().cget(key)
+
+        config = configure
+
+    class ChamferButton(GButton):
+        def __init__(
+            self,
+            parent,
+            text,
+            command=None,
+            style="TButton",
+            width=10,
+            cursor="hand2",
+            state="normal",
+        ):
+            fill, hover, pressed, fg = {
+                "Accent.TButton": (
+                    COLORS["primary"],
+                    COLORS["primary_hover"],
+                    COLORS["primary_active"],
+                    "#FFFFFF",
+                ),
+                "Danger.TButton": ("#FEE2E2", "#FECACA", "#FCA5A5", COLORS["danger"]),
+            }.get(style, ("#E2E8F0", "#CBD5E1", "#B6C2D2", COLORS["text"]))
+            on_card = str(parent.cget("style")).startswith("Surface")
+            super().__init__(
+                parent,
+                text,
+                command,
+                width=104,
+                height=34,
+                fill=fill,
+                hover=hover,
+                pressed=pressed,
+                fg=fg,
+                bg=COLORS["surface" if on_card else "canvas"],
+                font=(_pick_font_family(parent), 10),
+            )
+            if state == "disabled":
+                self.state(["disabled"])
 
 
 class GMessageBox:
@@ -1809,7 +1981,7 @@ class GMessageBox:
 
         # Create buttons
         for text, value, default in buttons:
-            btn = ttk.Button(
+            btn = ChamferButton(
                 container,
                 text=text,
                 command=lambda v=value: on_btn(v),
@@ -2333,9 +2505,6 @@ class BundlerGUI:
         mode_card = ttk.Frame(main, style="Card.TFrame", padding=12)
         mode_card.grid(row=1, column=0, sticky="ew", pady=(0, 12))
         mode_card.columnconfigure(0, weight=1)
-        ttk.Label(mode_card, text="Operation Mode", style="Section.TLabel").grid(
-            row=0, column=0, sticky="w", pady=(0, 8)
-        )
 
         mode_row = ttk.Frame(mode_card, style="Surface.TFrame")
         mode_row.grid(row=1, column=0, sticky="w")
@@ -2397,7 +2566,7 @@ class BundlerGUI:
             values=self.merge_source_history,
         )
         self.source_entry.grid(row=0, column=1, sticky="ew")
-        self.source_button = ttk.Button(
+        self.source_button = ChamferButton(
             self.source_row,
             text="Browse",
             command=self.select_source,
@@ -2420,7 +2589,7 @@ class BundlerGUI:
 
         files_buttons = ttk.Frame(self.files_panel, style="Surface.TFrame")
         files_buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
-        self.add_files_button = ttk.Button(
+        self.add_files_button = ChamferButton(
             files_buttons,
             text="Add",
             command=self.add_source_files,
@@ -2428,7 +2597,7 @@ class BundlerGUI:
             width=BUTTON_WIDTH,
         )
         self.add_files_button.pack(side=tk.LEFT)
-        self.remove_files_button = ttk.Button(
+        self.remove_files_button = ChamferButton(
             files_buttons,
             text="Remove",
             command=self.remove_selected_files,
@@ -2437,7 +2606,7 @@ class BundlerGUI:
             width=BUTTON_WIDTH,
         )
         self.remove_files_button.pack(side=tk.LEFT, padx=(8, 0))
-        self.clear_files_button = ttk.Button(
+        self.clear_files_button = ChamferButton(
             files_buttons,
             text="Clear",
             command=self.clear_source_files,
@@ -2490,7 +2659,7 @@ class BundlerGUI:
             values=self.merge_dest_history,
         )
         self.destination_entry.grid(row=0, column=1, sticky="ew")
-        self.destination_button = ttk.Button(
+        self.destination_button = ChamferButton(
             self.destination_row,
             text="Select",
             command=self.select_destination,
@@ -2499,7 +2668,9 @@ class BundlerGUI:
         )
         self.destination_button.grid(row=0, column=2, padx=(8, 0))
 
-        progress_card = ttk.Frame(main, style="Card.TFrame", padding=12)
+        progress_card = self.progress_card = ttk.Frame(
+            main, style="Card.TFrame", padding=12
+        )
         progress_card.grid(row=3, column=0, sticky="ew", pady=(0, 12))
         progress_card.columnconfigure(0, weight=1)
         self.progress_bar = ttk.Progressbar(
@@ -2515,10 +2686,12 @@ class BundlerGUI:
             style="Muted.TLabel",
         ).grid(row=0, column=1, padx=(10, 0))
 
+        progress_card.grid_remove()
+
         actions = ttk.Frame(main, style="App.TFrame")
         actions.grid(row=4, column=0, sticky="ew", pady=(0, 12))
         actions.columnconfigure(0, weight=1)
-        self.execute_button = ttk.Button(
+        self.execute_button = ChamferButton(
             actions,
             text="Merge",
             command=self.start_operation,
@@ -2526,10 +2699,10 @@ class BundlerGUI:
             cursor="hand2",
             width=BUTTON_WIDTH,
         )
-        self.execute_button.grid(row=0, column=0, sticky="w")
+        self.execute_button.grid(row=0, column=2, padx=(8, 0))
         right_actions = ttk.Frame(actions, style="App.TFrame")
         right_actions.grid(row=0, column=1, sticky="e")
-        self.options_button = ttk.Button(
+        self.options_button = ChamferButton(
             right_actions,
             text="Options",
             command=self.show_options,
@@ -2537,7 +2710,7 @@ class BundlerGUI:
             width=BUTTON_WIDTH,
         )
         self.options_button.pack(side=tk.LEFT, padx=(0, 8))
-        self.cancel_button = ttk.Button(
+        self.cancel_button = ChamferButton(
             right_actions,
             text="Cancel",
             command=self.cancel_operation,
@@ -2545,15 +2718,7 @@ class BundlerGUI:
             state="disabled",
             width=BUTTON_WIDTH,
         )
-        self.cancel_button.pack(side=tk.LEFT, padx=(0, 8))
-        self.exit_button = ttk.Button(
-            right_actions,
-            text="Exit",
-            command=self.on_close,
-            cursor="hand2",
-            width=BUTTON_WIDTH,
-        )
-        self.exit_button.pack(side=tk.LEFT)
+        self.cancel_button.pack(side=tk.LEFT)
 
         status_bar = ttk.Frame(main, style="StatusBar.TFrame", padding=(12, 8))
         status_bar.grid(row=5, column=0, sticky="ew")
@@ -2843,7 +3008,6 @@ class BundlerGUI:
         widgets = [
             self.execute_button,
             self.options_button,
-            self.exit_button,
             self.source_entry,
             self.destination_entry,
             self.source_button,
@@ -2857,7 +3021,7 @@ class BundlerGUI:
             *self.mode_buttons,
         ]
         for widget in widgets:
-            if isinstance(widget, (ttk.Button, ttk.Radiobutton)):
+            if isinstance(widget, (ChamferButton, ttk.Radiobutton)):
                 _set_button_enabled(widget, enabled)
             else:
                 widget.state(["!disabled"] if enabled else ["disabled"])
@@ -2940,6 +3104,8 @@ class BundlerGUI:
             if self.cancel_event.is_set():
                 raise OperationCancelled()
             self.progress_queue.put(("progress", current, total))
+
+        self.progress_card.grid()
 
         def worker() -> None:
             try:
@@ -3054,6 +3220,7 @@ class BundlerGUI:
             self._set_status("Operation finished.", "info")
 
     def _finish_operation(self) -> None:
+        self.progress_card.grid_remove()
         self.operation_running = False
         self.cancel_event.clear()
         self.progress_var.set(0)
@@ -3423,7 +3590,7 @@ class OptionsDialog(_ToplevelBase):
 
         toolbar = ttk.Frame(filters_tab, style="Surface.TFrame")
         toolbar.pack(fill=tk.X, pady=(0, 8))
-        self.add_filter_button = ttk.Button(
+        self.add_filter_button = ChamferButton(
             toolbar,
             text="Add",
             command=self.add_filter,
@@ -3431,7 +3598,7 @@ class OptionsDialog(_ToplevelBase):
             width=BUTTON_WIDTH,
         )
         self.add_filter_button.pack(side=tk.LEFT)
-        self.edit_filter_button = ttk.Button(
+        self.edit_filter_button = ChamferButton(
             toolbar,
             text="Edit",
             command=self.edit_filter,
@@ -3440,7 +3607,7 @@ class OptionsDialog(_ToplevelBase):
             width=BUTTON_WIDTH,
         )
         self.edit_filter_button.pack(side=tk.LEFT, padx=(8, 0))
-        self.remove_filter_button = ttk.Button(
+        self.remove_filter_button = ChamferButton(
             toolbar,
             text="Remove",
             command=self.remove_filter,
@@ -3449,7 +3616,7 @@ class OptionsDialog(_ToplevelBase):
             width=BUTTON_WIDTH,
         )
         self.remove_filter_button.pack(side=tk.LEFT, padx=(8, 0))
-        self.toggle_filter_button = ttk.Button(
+        self.toggle_filter_button = ChamferButton(
             toolbar,
             text="Toggle",
             command=self.toggle_selected_filter,
@@ -3497,21 +3664,21 @@ class OptionsDialog(_ToplevelBase):
 
         button_frame = ttk.Frame(main, style="App.TFrame")
         button_frame.pack(fill=tk.X, pady=(12, 0))
-        ttk.Button(
+        ChamferButton(
             button_frame,
             text="Cancel",
             command=self.cancel,
             cursor="hand2",
             width=BUTTON_WIDTH,
         ).pack(side=tk.RIGHT)
-        ttk.Button(
+        ChamferButton(
             button_frame,
             text="Apply",
             command=self.apply,
             cursor="hand2",
             width=BUTTON_WIDTH,
         ).pack(side=tk.RIGHT, padx=(0, 8))
-        ttk.Button(
+        ChamferButton(
             button_frame,
             text="OK",
             command=self.ok,

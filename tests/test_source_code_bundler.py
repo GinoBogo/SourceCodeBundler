@@ -1714,11 +1714,11 @@ class TestGUIAndUIFeatures(unittest.TestCase):
 
         self.assertEqual(len(app.mode_state["merge"]["source_files"]), 2)
         self.assertEqual(len(app.files_tree.get_children()), 2)
-        self.assertTrue(app.execute_button.instate(["disabled"]))
+        self.assertFalse(app.execute_button.enabled)
 
         app.dest_var.set(os.path.join(self.test_dir, "bundle.py"))
         self.assertTrue(app.validate_inputs())
-        self.assertFalse(app.execute_button.instate(["disabled"]))
+        self.assertTrue(app.execute_button.enabled)
 
         first = app.files_tree.get_children()[0]
         app.files_tree.selection_set(first)
