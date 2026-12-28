@@ -24,11 +24,15 @@ A versatile Python utility designed to merge multiple source code files into a s
 </p>
 
 <p align="center">
-  <img src="docs/images/figure_03.png" alt="Options dialog - Filters tab">
+  <img src="docs/images/figure_03.png" alt="Options dialog">
 </p>
 
 <p align="center">
   <img src="docs/images/figure_04.png" alt="Split mode">
+</p>
+
+<p align="center">
+  <img src="docs/images/figure_05.png" alt="Patch mode">
 </p>
 
 ## Requirements
@@ -41,9 +45,9 @@ A versatile Python utility designed to merge multiple source code files into a s
 
 1. Clone the repository or download the script.
 2. Ensure the script has execution permissions (optional on Linux/macOS):
-   ```bash
-   chmod +x source_code_bundler.py
-   ```
+    ```bash
+    chmod +x source_code_bundler.py
+    ```
 
 ## Usage
 
@@ -73,6 +77,7 @@ Project actions are available from the **File** menu:
 - **Recent Projects** for quick access to previously saved projects
 
 Project files store:
+
 - Active operation mode and Source Files Mode state
 - Current source and destination paths
 - Selected file extensions
