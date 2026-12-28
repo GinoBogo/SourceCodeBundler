@@ -1560,6 +1560,8 @@ class GMessageBox:
         extra_actions: dict[str, Callable[[], None]] | None = None,
         text_width: int = 40,
         text_height: int | None = None,
+        wrap: bool = True,
+        monospace: bool = False,
     ) -> Any:
         # Default buttons if not provided
         if buttons is None:
@@ -1575,10 +1577,18 @@ class GMessageBox:
             if root:
                 dialog.transient(cast(tk.Wm, root))
         dialog.grab_set()
-        dialog.resizable(False, False)
+        dialog.resizable(True, True)
 
         # Use consistent font styling
         font_family, font_size, font_style = get_font_style()
+        if monospace:
+            try:
+                fixed = tkfont.nametofont("TkFixedFont")
+                fixed = fixed.copy()
+                fixed.configure(size=font_size)
+                font_style = fixed
+            except (tk.TclError, AttributeError, RuntimeError):
+                font_style = ("Courier New", font_size)
 
         # Get dialog background color
         bg_color = COLORS["surface"]
@@ -1603,6 +1613,13 @@ class GMessageBox:
         message_frame = ttk.Frame(content_frame, style="Surface.TFrame")
         message_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
+        text_container = ttk.Frame(message_frame, style="Surface.TFrame")
+        text_container.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        text_container.columnconfigure(0, weight=1)
+        text_container.rowconfigure(0, weight=1)
+
+        wrap_mode = tk.WORD if wrap else tk.NONE
+
         if rich_text:
             # Calculate appropriate height based on content
             plain_message = message
@@ -1622,15 +1639,18 @@ class GMessageBox:
             ]:
                 plain_message = plain_message.replace(tag, "")
 
-            estimated_height = text_height or _estimate_text_lines(
-                plain_message, text_width
-            )
+            if text_height is not None:
+                estimated_height = text_height
+            elif wrap:
+                estimated_height = _estimate_text_lines(plain_message, text_width)
+            else:
+                estimated_height = max(len(plain_message.splitlines() or [""]), 2)
 
             # Use Text widget for rich text support
             text_widget = tk.Text(
-                message_frame,
+                text_container,
                 font=font_style,
-                wrap=tk.WORD,
+                wrap=wrap_mode,
                 width=text_width,
                 height=estimated_height,
                 relief=tk.FLAT,
@@ -1643,7 +1663,7 @@ class GMessageBox:
                 highlightthickness=0,
                 exportselection=False,
             )
-            text_widget.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            text_widget.grid(row=0, column=0, sticky="nsew")
 
             # Configure tags for formatting
             text_widget.tag_configure("bold", font=(font_family, font_size, "bold"))
@@ -1734,11 +1754,16 @@ class GMessageBox:
 
             text_widget.config(state=tk.DISABLED)
         else:
-            estimated_height = text_height or _estimate_text_lines(message, text_width)
+            if text_height is not None:
+                estimated_height = text_height
+            elif wrap:
+                estimated_height = _estimate_text_lines(message, text_width)
+            else:
+                estimated_height = max(len(message.splitlines() or [""]), 2)
             text_widget = tk.Text(
-                message_frame,
+                text_container,
                 font=font_style,
-                wrap=tk.WORD,
+                wrap=wrap_mode,
                 width=text_width,
                 height=estimated_height,
                 relief=tk.FLAT,
@@ -1754,7 +1779,14 @@ class GMessageBox:
             )
             text_widget.insert(tk.END, message)
             text_widget.config(state=tk.DISABLED)
-            text_widget.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            text_widget.grid(row=0, column=0, sticky="nsew")
+
+        if not wrap:
+            h_scroll = ttk.Scrollbar(
+                text_container, orient="horizontal", command=text_widget.xview
+            )
+            text_widget.configure(xscrollcommand=h_scroll.set)
+            h_scroll.grid(row=1, column=0, sticky="ew", pady=(6, 0))
 
         # Button setup
         btn_frame = ttk.Frame(main_frame, style="Surface.TFrame")
@@ -1793,7 +1825,9 @@ class GMessageBox:
         # Keyboard shortcuts
         dialog.bind("<Escape>", lambda e: dialog.destroy())
 
-        # Center dialog
+        # Set minimum size to the layout-computed size, then center.
+        dialog.update_idletasks()
+        dialog.minsize(dialog.winfo_reqwidth(), dialog.winfo_reqheight())
         center_dialog(root, dialog)
 
         dialog.wait_window()
@@ -1807,6 +1841,8 @@ class GMessageBox:
         rich_text: bool = False,
         text_width: int = 40,
         text_height: int | None = None,
+        wrap: bool = True,
+        monospace: bool = False,
     ) -> None:
         GMessageBox._create_dialog(
             title,
@@ -1817,6 +1853,8 @@ class GMessageBox:
             rich_text=rich_text,
             text_width=text_width,
             text_height=text_height,
+            wrap=wrap,
+            monospace=monospace,
         )
 
     @staticmethod
@@ -1825,6 +1863,7 @@ class GMessageBox:
         message: str,
         parent: tk.Widget | None = None,
         rich_text: bool = False,
+        wrap: bool = True,
     ) -> None:
         GMessageBox._create_dialog(
             title,
@@ -1833,6 +1872,7 @@ class GMessageBox:
             [("OK", None, True)],
             icon="warning",
             rich_text=rich_text,
+            wrap=wrap,
         )
 
     @staticmethod
@@ -1841,6 +1881,7 @@ class GMessageBox:
         message: str,
         parent: tk.Widget | None = None,
         rich_text: bool = False,
+        wrap: bool = True,
     ) -> None:
         GMessageBox._create_dialog(
             title,
@@ -1849,6 +1890,7 @@ class GMessageBox:
             [("Copy", "__copy_message__", False), ("OK", None, True)],
             icon="error",
             rich_text=rich_text,
+            wrap=wrap,
         )
 
     @staticmethod
@@ -1858,6 +1900,7 @@ class GMessageBox:
         parent: tk.Widget | None = None,
         icon: str = "question",
         rich_text: bool = False,
+        wrap: bool = True,
     ) -> bool | None:
         return GMessageBox._create_dialog(
             title,
@@ -1866,6 +1909,7 @@ class GMessageBox:
             [("Yes", True, True), ("No", False, False)],
             icon=icon if icon in ["warning", "error", "information"] else "question",
             rich_text=rich_text,
+            wrap=wrap,
         )
 
 
@@ -3282,6 +3326,8 @@ class BundlerGUI:
             "\n".join(BUNDLE_HEADER_LINES),
             parent=self.root,
             text_width=78,
+            wrap=False,
+            monospace=True,
         )
 
     def on_close(self) -> None:
