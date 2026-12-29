@@ -1676,6 +1676,121 @@ if tk is not None:
             if state == "disabled":
                 self.state(["disabled"])
 
+    class GRadioButton(tk.Label):
+        """Radio button drawn as a circle plus a label (no canvas)."""
+
+        def __init__(self, parent, text, value, variable, command=None):
+            font = tkfont.Font(parent, font=(_pick_font_family(parent), 10))
+            super().__init__(
+                parent,
+                text=" " + text,
+                compound=tk.LEFT,
+                bg=COLORS["surface"],
+                padx=4,
+                pady=4,
+                bd=0,
+                highlightthickness=1,
+                highlightbackground=COLORS["surface"],
+                highlightcolor=COLORS["primary"],
+                takefocus=1,
+                font=font,
+            )
+            # Circle size follows the font, so it scales with the display.
+            self._size = max(14, font.metrics("linespace"))
+            self._icons = {}
+            self.value = value
+            self.variable = variable
+            self.command = command
+            self.enabled = True
+            self.hover = False
+            self.bind("<Enter>", lambda e: self._set_hover(True))
+            self.bind("<Leave>", lambda e: self._set_hover(False))
+            self.bind("<ButtonRelease-1>", self._release)
+            self.bind("<space>", lambda e: self.invoke())
+            self.bind("<Return>", lambda e: self.invoke())
+            self.bind("<FocusIn>", lambda e: self._refresh())
+            self.bind("<FocusOut>", lambda e: self._refresh())
+            self.bind("<Destroy>", self._remove_trace)
+            self._trace = variable.trace_add("write", lambda *_: self._refresh())
+            self._refresh()
+
+        def _set_hover(self, hover):
+            self.hover = hover
+            self._refresh()
+
+        def _release(self, event):
+            # Ignore a release after the pointer was dragged off the button.
+            if 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height():
+                self.focus_set()
+                self.invoke()
+
+        def _circle(self, color, filled):
+            """Return a cached, anti-aliased image of a ring or a filled disc."""
+            key = (color, filled)
+            if key not in self._icons:
+                size = self._size
+                back = self.winfo_rgb(COLORS["surface"])
+                front = self.winfo_rgb(color)
+                center, outer = size / 2, size / 2 - 0.5
+                inner = -1 if filled else outer - max(1.5, size / 10)
+                rows = []
+                for y in range(size):
+                    row = []
+                    for x in range(size):
+                        # 4x4 samples per pixel give a smooth edge.
+                        hits = sum(
+                            inner
+                            <= (
+                                (x + (i + 0.5) / 4 - center) ** 2
+                                + (y + (j + 0.5) / 4 - center) ** 2
+                            )
+                            ** 0.5
+                            <= outer
+                            for i in range(4)
+                            for j in range(4)
+                        )
+                        rgb = (
+                            (f * hits + b * (16 - hits)) // (16 * 257)
+                            for f, b in zip(front, back)
+                        )
+                        row.append("#{:02x}{:02x}{:02x}".format(*tuple(rgb)))
+                    rows.append("{" + " ".join(row) + "}")
+                image = tk.PhotoImage(master=self, width=size, height=size)
+                image.put(" ".join(rows))
+                self._icons[key] = image
+            return self._icons[key]
+
+        def _refresh(self):
+            selected = self.variable.get() == self.value
+            if not self.enabled:
+                color = COLORS["disabled"]
+            elif selected or self.hover:
+                color = COLORS["primary"]
+            else:
+                color = COLORS["text_muted"]
+            self.configure(
+                image=self._circle(color, selected),
+                fg=COLORS["text" if self.enabled else "disabled"],
+                cursor="hand2" if self.enabled else "",
+            )
+
+        def invoke(self):
+            if self.enabled and self.variable.get() != self.value:
+                self.variable.set(self.value)
+                if self.command:
+                    self.command()
+
+        def state(self, flags):
+            """Accept the same enable/disable calls as ttk widgets."""
+            if "disabled" in flags:
+                self.enabled = False
+            elif "!disabled" in flags:
+                self.enabled = True
+            self._refresh()
+
+        def _remove_trace(self, _event):
+            self.variable.trace_remove("write", self._trace)
+
 
 class GMessageBox:
     """Custom message box with consistent font sizing."""
@@ -2514,15 +2629,12 @@ class BundlerGUI:
             ("split", "Split"),
             ("patch", "Patch"),
         ):
-            mode_button = ttk.Radiobutton(
+            mode_button = GRadioButton(
                 mode_row,
                 text=label,
                 value=value,
                 variable=self.operation_mode,
-                style="Mode.Toolbutton",
                 command=self.on_mode_change,
-                width=BUTTON_WIDTH,
-                cursor="hand2",
             )
             mode_button.pack(side=tk.LEFT, padx=(0, 8))
             self.mode_buttons.append(mode_button)
