@@ -166,6 +166,50 @@ _CONTENT_SPLIT_PATTERNS = (
 )
 
 
+class FilterRule(TypedDict):
+    """A file/directory exclusion rule."""
+
+    rule: str
+    active: bool
+
+
+class OperationCancelled(Exception):
+    """Raised to stop an ongoing operation."""
+
+
+@dataclass
+class OperationResult:
+    """Summary returned by bundler operations."""
+
+    mode: str
+    output_path: str
+    files_processed: int = 0
+    token_estimate: int | None = None
+
+
+@dataclass
+class _BundleEntry:
+    path: Path
+    display_path: str
+
+
+@dataclass
+class _PreparedEntry:
+    entry: _BundleEntry
+    size_str: str | None
+    lines: int
+    content: str | None
+    error: Exception | None
+
+
+def _warn(message: str, warning_callback: WarningCallback | None = None) -> None:
+    """Reports a warning to a callback or stdout."""
+    if warning_callback is not None:
+        warning_callback(message)
+    else:
+        print(message)
+
+
 def _needs_marker_escape(line: str) -> bool:
     """Checks if a content line could be mistaken for a bundle marker."""
     stripped = line.strip()
@@ -205,17 +249,6 @@ def _relative_display_paths(files: list[Path]) -> list[str]:
         return display_paths
 
 
-def _detect_bom_encoding(data: bytes) -> str | None:
-    """Detects a BOM and returns the corresponding Python encoding."""
-    if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
-        return "utf-32"
-    if data.startswith(codecs.BOM_UTF8):
-        return "utf-8-sig"
-    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        return "utf-16"
-    return None
-
-
 def _normalize_extensions(extensions: list[str] | None) -> list[str] | None:
     """Normalizes extension values (lowercase, leading dot, deduped).
 
@@ -236,14 +269,6 @@ def _normalize_extensions(extensions: list[str] | None) -> list[str] | None:
         seen.add(value)
         normalized.append(value)
     return normalized
-
-
-def _warn(message: str, warning_callback: WarningCallback | None = None) -> None:
-    """Reports a warning to a callback or stdout."""
-    if warning_callback is not None:
-        warning_callback(message)
-    else:
-        print(message)
 
 
 def _dedupe_filter_rules(rules: list[dict[str, Any]]) -> list[FilterRule]:
@@ -304,33 +329,6 @@ def save_config(config: dict) -> None:
 
 # ==============================================================================
 # File I/O Helpers
-
-
-def _is_binary_content(content: str) -> bool:
-    """Checks if content appears to be binary based on control characters.
-
-    Args:
-        content: The string content to check.
-
-    Returns:
-        bool: True if content appears to be binary, False otherwise.
-    """
-    if not content:
-        return False
-
-    # Sample first 8KB
-    sample = content[:8192]
-
-    # Count non-printable characters (excluding common whitespace)
-    # \t (9), \n (10), \r (13), \f (12) are common in text
-    text_controls = {9, 10, 12, 13}
-
-    non_printable_count = sum(
-        1 for c in sample if not c.isprintable() and ord(c) not in text_controls
-    )
-
-    # If more than 10% non-printable, consider it binary
-    return (non_printable_count / len(sample)) > 0.10
 
 
 def _matches_filter(path: Path, filters: list[FilterRule] | None) -> bool:
@@ -514,6 +512,44 @@ def _handle_file_collision(
     return target_path
 
 
+def _detect_bom_encoding(data: bytes) -> str | None:
+    """Detects a BOM and returns the corresponding Python encoding."""
+    if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return "utf-32"
+    if data.startswith(codecs.BOM_UTF8):
+        return "utf-8-sig"
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return "utf-16"
+    return None
+
+
+def _is_binary_content(content: str) -> bool:
+    """Checks if content appears to be binary based on control characters.
+
+    Args:
+        content: The string content to check.
+
+    Returns:
+        bool: True if content appears to be binary, False otherwise.
+    """
+    if not content:
+        return False
+
+    # Sample first 8KB
+    sample = content[:8192]
+
+    # Count non-printable characters (excluding common whitespace)
+    # \t (9), \n (10), \r (13), \f (12) are common in text
+    text_controls = {9, 10, 12, 13}
+
+    non_printable_count = sum(
+        1 for c in sample if not c.isprintable() and ord(c) not in text_controls
+    )
+
+    # If more than 10% non-printable, consider it binary
+    return (non_printable_count / len(sample)) > 0.10
+
+
 def read_file_content(
     file_path: Path,
     cancel_check: Callable[[], bool] | None = None,
@@ -565,44 +601,8 @@ def read_file_content(
 # Core Logic Functions
 
 
-class FilterRule(TypedDict):
-    """A file/directory exclusion rule."""
-
-    rule: str
-    active: bool
-
-
 ProgressCallback = Callable[[int, int], None]
 WarningCallback = Callable[[str], None]
-
-
-class OperationCancelled(Exception):
-    """Raised to stop an ongoing operation."""
-
-
-@dataclass
-class OperationResult:
-    """Summary returned by bundler operations."""
-
-    mode: str
-    output_path: str
-    files_processed: int = 0
-    token_estimate: int | None = None
-
-
-@dataclass
-class _BundleEntry:
-    path: Path
-    display_path: str
-
-
-@dataclass
-class _PreparedEntry:
-    entry: _BundleEntry
-    size_str: str | None
-    lines: int
-    content: str | None
-    error: Exception | None
 
 
 def _prepare_entries(
@@ -1689,7 +1689,7 @@ if tk is not None:
                 padx=4,
                 pady=4,
                 bd=0,
-                highlightthickness=1,
+                highlightthickness=0,
                 highlightbackground=COLORS["surface"],
                 highlightcolor=COLORS["primary"],
                 takefocus=1,
@@ -1845,7 +1845,7 @@ class GMessageBox:
         icon: str | None = None,
         rich_text: bool = False,
         extra_actions: dict[str, Callable[[], None]] | None = None,
-        text_width: int = 40,
+        text_width: int = 50,
         text_height: int | None = None,
         wrap: bool = True,
         monospace: bool = False,
@@ -2333,172 +2333,7 @@ def _create_rule_input_dialog(
 
 
 # ==============================================================================
-# Execution Modes
-
-
-def run_cli() -> int:
-    """Parses command-line arguments and executes the requested operation.
-
-    Returns:
-        int: Process exit status (0 on success, 1 on failure).
-    """
-    parser = argparse.ArgumentParser(
-        description="Source Code Bundler",
-        epilog=(
-            "Examples:\n"
-            "  python source_code_bundler.py --merge ./src bundle.py\n"
-            '  python source_code_bundler.py --merge "a.py;b.py" bundle.py --source-files\n'
-            "  python source_code_bundler.py --split bundle.py ./output --overwrite\n"
-            "  python source_code_bundler.py --patch changes.patch ./target --strip 2"
-        ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-
-    parser.add_argument(
-        "--version",
-        action="version",
-        version=f"%(prog)s {VERSION}",
-    )
-    parser.add_argument(
-        "--quiet",
-        action="store_true",
-        help="Suppress informational output",
-    )
-
-    group = parser.add_mutually_exclusive_group(required=True)
-
-    group.add_argument(
-        "--merge",
-        nargs=2,
-        metavar=("SOURCE_DIR", "OUTPUT_FILE"),
-        help="Merge source files from directory to output file",
-    )
-
-    group.add_argument(
-        "--split",
-        nargs=2,
-        metavar=("SOURCE_FILE", "OUTPUT_DIR"),
-        help="Split bundled file to output directory",
-    )
-
-    group.add_argument(
-        "--patch",
-        nargs=2,
-        metavar=("PATCH_FILE", "TARGET_DIR"),
-        help="Apply a patch file to a target directory",
-    )
-
-    parser.add_argument(
-        "--extensions",
-        nargs="+",
-        default=None,
-        help=(
-            "List of file extensions to include. "
-            f"Default for folder merge: {' '.join(DEFAULT_EXTENSIONS)}. "
-            "Source-files mode accepts all selected files unless this is set."
-        ),
-    )
-
-    parser.add_argument(
-        "--source-files",
-        action="store_true",
-        help="Interpret the --merge source as semicolon-separated file paths (merge mode only)",
-    )
-
-    parser.add_argument(
-        "--overwrite",
-        action="store_true",
-        help="Overwrite existing output file (merge and split modes)",
-    )
-
-    parser.add_argument(
-        "--strip",
-        type=int,
-        default=0,
-        help="Strip leading path components when applying a patch (default: 0)",
-    )
-
-    args = parser.parse_args()
-
-    def info(message: str) -> None:
-        if not args.quiet:
-            print(message)
-
-    if args.source_files and not args.merge:
-        print("Error: --source-files can only be used with --merge.")
-        return 1
-
-    if args.merge:
-        source, output = args.merge
-        output_path = Path(output)
-        if output_path.exists() and not args.overwrite:
-            print(
-                f"Error: Output file already exists: {output}. "
-                "Use --overwrite to replace it."
-            )
-            return 1
-        info(f"Merging files from '{source}' to '{output}'...")
-        try:
-            if args.source_files:
-                extensions = _normalize_extensions(args.extensions)
-                result = merge_source_files(
-                    source.split(";"),
-                    output,
-                    extensions=extensions,
-                    filters=None,
-                    skip_hidden=False,
-                )
-            else:
-                extensions = _normalize_extensions(args.extensions)
-                if extensions is None:
-                    extensions = list(DEFAULT_EXTENSIONS)
-                result = merge_source_folder(
-                    source,
-                    output,
-                    extensions=extensions,
-                    skip_hidden=True,
-                )
-            info(
-                "Merge completed successfully. "
-                f"Files: {result.files_processed}. Approx. tokens: {result.token_estimate}"
-            )
-            return 0
-        except Exception as e:  # noqa: BLE001
-            print(f"Error during merge: {e}")
-            return 1
-    elif args.split:
-        source, output = args.split
-        info(f"Splitting files from '{source}' to '{output}'...")
-        try:
-            result = split_source_code(source, output, overwrite=args.overwrite)
-            info(f"Split completed successfully. Files: {result.files_processed}.")
-            return 0
-        except Exception as e:  # noqa: BLE001
-            print(f"Error during split: {e}")
-            return 1
-    elif args.patch:
-        patch_file, target_dir = args.patch
-        info(f"Applying patch '{patch_file}' to '{target_dir}'...")
-        try:
-            apply_patch(patch_file, target_dir, strip=args.strip)
-            info("Patch applied successfully.")
-            return 0
-        except Exception as e:  # noqa: BLE001
-            print(f"Error during patch: {e}")
-            return 1
-    return 1
-
-
-def enable_dpi_awareness() -> None:
-    """Enables DPI awareness on Windows when supported."""
-    if os.name != "nt":
-        return
-    try:
-        import ctypes
-
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)
-    except (AttributeError, ImportError, OSError):
-        return
+# Main Window and Options Dialog
 
 
 class BundlerGUI:
@@ -3300,7 +3135,7 @@ class BundlerGUI:
                     summary = (
                         f"Successfully bundled source code into:\n{done_dst}\n\n"
                         f"Files: {files_count}\n"
-                        f"Approx. tokens: {token_estimate}"
+                        f"Tokens: {token_estimate}"
                     )
                 if warnings:
                     summary += "\n\nWarnings:\n" + "\n".join(warnings[:10])
@@ -3954,6 +3789,175 @@ class OptionsDialog(_ToplevelBase):
 
     def cancel(self) -> None:
         self.destroy()
+
+
+# ==============================================================================
+# Execution Modes
+
+
+def run_cli() -> int:
+    """Parses command-line arguments and executes the requested operation.
+
+    Returns:
+        int: Process exit status (0 on success, 1 on failure).
+    """
+    parser = argparse.ArgumentParser(
+        description="Source Code Bundler",
+        epilog=(
+            "Examples:\n"
+            "  python source_code_bundler.py --merge ./src bundle.py\n"
+            '  python source_code_bundler.py --merge "a.py;b.py" bundle.py --source-files\n'
+            "  python source_code_bundler.py --split bundle.py ./output --overwrite\n"
+            "  python source_code_bundler.py --patch changes.patch ./target --strip 2"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {VERSION}",
+    )
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Suppress informational output",
+    )
+
+    group = parser.add_mutually_exclusive_group(required=True)
+
+    group.add_argument(
+        "--merge",
+        nargs=2,
+        metavar=("SOURCE_DIR", "OUTPUT_FILE"),
+        help="Merge source files from directory to output file",
+    )
+
+    group.add_argument(
+        "--split",
+        nargs=2,
+        metavar=("SOURCE_FILE", "OUTPUT_DIR"),
+        help="Split bundled file to output directory",
+    )
+
+    group.add_argument(
+        "--patch",
+        nargs=2,
+        metavar=("PATCH_FILE", "TARGET_DIR"),
+        help="Apply a patch file to a target directory",
+    )
+
+    parser.add_argument(
+        "--extensions",
+        nargs="+",
+        default=None,
+        help=(
+            "List of file extensions to include. "
+            f"Default for folder merge: {' '.join(DEFAULT_EXTENSIONS)}. "
+            "Source-files mode accepts all selected files unless this is set."
+        ),
+    )
+
+    parser.add_argument(
+        "--source-files",
+        action="store_true",
+        help="Interpret the --merge source as semicolon-separated file paths (merge mode only)",
+    )
+
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Overwrite existing output file (merge and split modes)",
+    )
+
+    parser.add_argument(
+        "--strip",
+        type=int,
+        default=0,
+        help="Strip leading path components when applying a patch (default: 0)",
+    )
+
+    args = parser.parse_args()
+
+    def info(message: str) -> None:
+        if not args.quiet:
+            print(message)
+
+    if args.source_files and not args.merge:
+        print("Error: --source-files can only be used with --merge.")
+        return 1
+
+    if args.merge:
+        source, output = args.merge
+        output_path = Path(output)
+        if output_path.exists() and not args.overwrite:
+            print(
+                f"Error: Output file already exists: {output}. "
+                "Use --overwrite to replace it."
+            )
+            return 1
+        info(f"Merging files from '{source}' to '{output}'...")
+        try:
+            if args.source_files:
+                extensions = _normalize_extensions(args.extensions)
+                result = merge_source_files(
+                    source.split(";"),
+                    output,
+                    extensions=extensions,
+                    filters=None,
+                    skip_hidden=False,
+                )
+            else:
+                extensions = _normalize_extensions(args.extensions)
+                if extensions is None:
+                    extensions = list(DEFAULT_EXTENSIONS)
+                result = merge_source_folder(
+                    source,
+                    output,
+                    extensions=extensions,
+                    skip_hidden=True,
+                )
+            info(
+                "Merge completed successfully. "
+                f"Files: {result.files_processed}. Approx. tokens: {result.token_estimate}"
+            )
+            return 0
+        except Exception as e:  # noqa: BLE001
+            print(f"Error during merge: {e}")
+            return 1
+    elif args.split:
+        source, output = args.split
+        info(f"Splitting files from '{source}' to '{output}'...")
+        try:
+            result = split_source_code(source, output, overwrite=args.overwrite)
+            info(f"Split completed successfully. Files: {result.files_processed}.")
+            return 0
+        except Exception as e:  # noqa: BLE001
+            print(f"Error during split: {e}")
+            return 1
+    elif args.patch:
+        patch_file, target_dir = args.patch
+        info(f"Applying patch '{patch_file}' to '{target_dir}'...")
+        try:
+            apply_patch(patch_file, target_dir, strip=args.strip)
+            info("Patch applied successfully.")
+            return 0
+        except Exception as e:  # noqa: BLE001
+            print(f"Error during patch: {e}")
+            return 1
+    return 1
+
+
+def enable_dpi_awareness() -> None:
+    """Enables DPI awareness on Windows when supported."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except (AttributeError, ImportError, OSError):
+        return
 
 
 def run_gui() -> int:
