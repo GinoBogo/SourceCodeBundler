@@ -6,14 +6,13 @@ A versatile Python utility designed to merge multiple source code files into a s
 
 - **Merge Mode**: Recursively scans a directory (or a selected file list) and writes a self-describing bundle with a file index, hashes, token estimates, encodings and EOL metadata.
 - **Split Mode**: Reconstructs files from a bundle or a partial LLM return. Supports reconciliation (`--against`), exact-byte skip (`--only-changed`), dry verification (`--verify`) and safe deletion (`--allow-delete`).
-- **Edit Mode**: Applies exact `SEARCH`/`REPLACE` blocks from a bundle to a target directory, with dry-run and atomic per-file writes.
 - **Patch Mode**: Applies standard diff/patch files to a target directory.
 - **LLM Profiles**: `edit` (default, lossless round-tripping) and `read` (line numbers, map/skeleton and elision for reading large repos).
 - **LLM Metadata**: SHA256 index hashes, token estimates, original encoding/EOL tags, Path Base guidance, and a partial-return protocol in the header.
 - **Source Files Mode**: Manage a list of individual files with Add/Remove/Clear actions. GUI mode bypasses extension restrictions and still applies filters; CLI `--source-files` honors `--extensions` when provided.
 - **Language Support**: Handles comment syntax for Python, shell, TOML, YAML, C/C++, JS/TS, Go, Java, C#, Ruby, PHP, CSS, SQL, HTML/XML, Markdown and plain text.
 - **Docs and Manifests**: README, license, changelog, requirements and common manifests are included by default even when an extension filter is active (`README*`, `*.md`, `pyproject.toml`, `package.json`, `go.mod`, `Makefile`, `.gitignore`, etc.). Disable with `--no-include-docs` or the GUI LLM options.
-- **GUI Interface**: Styled Tkinter interface with menu bar, status bar, validation feedback, background operations with cancellation, and persistent LLM/split/edit options.
+- **GUI Interface**: Styled Tkinter interface with menu bar, status bar, validation feedback, background operations with cancellation, and persistent LLM/split options.
 - **CLI Support**: Command-line interface for batch processing and automation.
 - **Safety**: Path traversal and symlink escapes are rejected; split writes are buffered and incomplete blocks are discarded rather than truncating existing files.
 
@@ -85,7 +84,7 @@ Project files store:
 - Current source and destination paths
 - Selected file extensions and filter rules
 - Overwrite mode preference
-- LLM bundle options and split/edit flags (`bundle_options`, `allow_delete`, `only_changed`, `verify_only`, `strict_split`, `restore_eol`, `restore_encoding`, `force_readonly`, `dry_run`, `allow_multiple`, `against_bundle`)
+- LLM bundle options and split flags (`bundle_options`, `allow_delete`, `only_changed`, `verify_only`, `strict_split`, `restore_eol`, `restore_encoding`, `force_readonly`, `against_bundle`)
 - Per-mode source/destination history (up to 10 entries each)
 
 ### Options Dialog
@@ -146,10 +145,6 @@ python source_code_bundler.py --split edits.py /path/to/output \
 python source_code_bundler.py --merge /path/to/source map.py \
     --profile read --map --max-file-lines 200
 
-# Apply exact SEARCH/REPLACE edits (preview first, then write)
-python source_code_bundler.py --apply-edits edits.py /path/to/target --dry-run
-python source_code_bundler.py --apply-edits edits.py /path/to/target
-
 # Merge specific files (Source Files Mode)
 python source_code_bundler.py --merge "src/a.py;src/b.py" bundle.py --source-files
 
@@ -172,7 +167,6 @@ python source_code_bundler.py --patch changes.patch /path/to/target --strip 2
 - `--verify` performs no writes and creates no output directories; it exits `1` if structural problems (unclosed/mismatched blocks, unsafe paths, numbering mismatch) are reported.
 - `--strict` additionally exits `1` when a returned bundle's own index hash disagrees with a block; `--against` reports legitimate changes without failing.
 - Split refuses bundles with `editable: no` (numbered, mapped, or elided) unless `--force` is passed.
-- `--apply-edits BUNDLE TARGET_DIR` applies exact `SEARCH`/`REPLACE` blocks; `--dry-run` previews and `--allow-multiple` permits multiple matches per block.
 - `--quiet` suppresses informational output while preserving exit codes.
 - `--version` prints the application version and exits.
 - `--help` includes usage examples.
@@ -184,14 +178,14 @@ python source_code_bundler.py --patch changes.patch /path/to/target --strip 2
 - Header metadata records `format`, `version`, `profile`, derived `editable`, and `line_numbers`.
 - The FILE INDEX lists per-file `SIZE | LINES | TOKENS | SHA256 | ENC | EOL` plus optional `MAP`/`ELIDED` markers, and records total token count/method, error count, Path Base, and any lossy-mode notices.
 - Hashes describe the canonical file text (LF-normalized, guaranteed final newline). Line-ending or encoding differences are tracked separately via `EOL`/`ENC`.
-- Return protocol asks an agent for only changed/new complete FILE BLOCKS, `DELETE FILE` markers for removals, and optional `EDIT FILE` SEARCH/REPLACE blocks.
-- `[[ SCB-ESCAPE ]]` protects marker-like source lines; split and Edit mode strip that prefix tolerantly.
+- Return protocol asks an agent for only changed/new complete FILE BLOCKS and `DELETE FILE` markers for removals.
+- `[[ SCB-ESCAPE ]]` protects marker-like source lines; split strips that prefix tolerantly.
 - v2.1 split still reads v2.0 bundles (including old error entries, which no longer create spurious output files). Default v2.1 edit-profile bundles remain readable by the v2.0 parser; read-profile bundles are marked non-editable.
 
 ### Behavior Notes
 
 - The GUI uses a consistent light theme and enables Windows high-DPI awareness when available.
-- GUI merge, split, edit, and patch operations run in the background; merges are atomic and clean up temporary output on cancellation.
+- GUI merge, split, and patch operations run in the background; merges are atomic and clean up temporary output on cancellation.
 - Split writes are buffered per block and committed atomically only at a matching `END FILE` marker. Truncated/unclosed/mismatched blocks are discarded with a structural report, so existing files survive truncation. Skipped and error blocks create nothing and consume no duplicate-name suffixes.
 - Split rejects symlink path components for writes and deletes; path containment is checked before symlink probing. Directory and special-file deletions are refused; only regular files can be deleted with `--allow-delete`.
 - An empty extension selection or no matching files raises an error instead of producing an empty bundle.

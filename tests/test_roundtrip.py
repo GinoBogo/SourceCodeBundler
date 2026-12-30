@@ -959,160 +959,6 @@ def test_t24_no_tmp_left_after_cancel_exception_and_skip(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
-# SEARCH/REPLACE and Edit mode
-
-
-def test_h12_apply_edits_exact_dry_run_and_atomic(tmp_path: Path):
-    target = tmp_path / "project" / "app.py"
-    original = "def main():\n    # [[ SCB ]] SEARCH\n    value = 1\n    return value\n"
-    write_text(target, original)
-    bundle = tmp_path / "edits.py"
-    write_text(
-        bundle,
-        f"# {scb.EDIT_FILE_MERGE} project/app.py\n"
-        f"# {scb.SEARCH_MERGE}\n"
-        "[[ SCB-ESCAPE ]]     # [[ SCB ]] SEARCH\n"
-        "    value = 1\n"
-        f"# {scb.REPLACE_MERGE}\n"
-        "[[ SCB-ESCAPE ]]     # [[ SCB ]] SEARCH\n"
-        "    value = 2\n"
-        f"# {scb.END_EDIT_MERGE}\n",
-    )
-    result = scb.apply_block_edits(str(bundle), str(tmp_path), dry_run=True)
-    assert result.report["applied"] == ["project/app.py"]
-    assert result.report["written"] == []
-    assert read_exact(target) == original
-    assert list(tmp_path.rglob("*.tmp")) == []
-
-    result = scb.apply_block_edits(str(bundle), str(tmp_path))
-    assert result.report["applied"] == ["project/app.py"]
-    assert result.report["written"] == ["project/app.py"]
-    assert result.report["structural"] == []
-    assert result.report["errors"] == []
-    assert read_exact(target) == (
-        "def main():\n    # [[ SCB ]] SEARCH\n    value = 2\n    return value\n"
-    )
-    assert list(tmp_path.rglob("*.tmp")) == []
-
-
-def test_h12_exact_match_failures_multiple_and_dry_run(tmp_path: Path):
-    target = tmp_path / "project" / "app.py"
-    write_text(target, "same\nsame\nother\n")
-    out_bundle = tmp_path / "edits.py"
-
-    write_text(
-        out_bundle,
-        f"# {scb.EDIT_FILE_MERGE} project/app.py\n"
-        f"# {scb.SEARCH_MERGE}\n"
-        "missing\n"
-        f"# {scb.REPLACE_MERGE}\n"
-        "found\n"
-        f"# {scb.END_EDIT_MERGE}\n",
-    )
-    result = scb.apply_block_edits(str(out_bundle), str(tmp_path))
-    assert result.report["errors"]
-    assert result.report["applied"] == []
-    assert read_exact(target) == "same\nsame\nother\n"
-
-    write_text(
-        out_bundle,
-        f"# {scb.EDIT_FILE_MERGE} project/app.py\n"
-        f"# {scb.SEARCH_MERGE}\n"
-        "same\n"
-        f"# {scb.REPLACE_MERGE}\n"
-        "changed\n"
-        f"# {scb.END_EDIT_MERGE}\n",
-    )
-    result = scb.apply_block_edits(str(out_bundle), str(tmp_path))
-    assert result.report["errors"]
-    assert read_exact(target) == "same\nsame\nother\n"
-
-    result = scb.apply_block_edits(str(out_bundle), str(tmp_path), allow_multiple=True)
-    assert result.report["errors"] == []
-    assert read_exact(target) == "changed\nchanged\nother\n"
-
-
-def test_h12_structural_rejects_change_nothing(tmp_path: Path):
-    target = tmp_path / "project" / "app.py"
-    write_text(target, "print('keep')\n")
-    cases = [
-        f"# {scb.SEARCH_MERGE}\nprint('keep')\n",
-        (
-            f"# {scb.EDIT_FILE_MERGE} project/app.py\n"
-            f"# {scb.SEARCH_MERGE}\nprint('keep')\n"
-            f"# {scb.END_EDIT_MERGE}\n"
-        ),
-        (
-            f"# {scb.EDIT_FILE_MERGE} project/app.py\n"
-            f"# {scb.REPLACE_MERGE}\nprint('x')\n"
-            f"# {scb.END_EDIT_MERGE}\n"
-        ),
-        (
-            f"# {scb.EDIT_FILE_MERGE} project/app.py\n"
-            f"# {scb.SEARCH_MERGE}\nprint('keep')\n"
-            f"# {scb.REPLACE_MERGE}\nprint('x')\n"
-        ),
-        (
-            f"# {scb.EDIT_FILE_MERGE} project/app.py\n"
-            f"# {scb.SEARCH_MERGE}\nprint('keep')\n"
-            f"# {scb.EDIT_FILE_MERGE} project/other.py\n"
-        ),
-    ]
-    for i, text in enumerate(cases):
-        bundle = tmp_path / f"bad_{i}.py"
-        write_text(bundle, text)
-        result = scb.apply_block_edits(str(bundle), str(tmp_path))
-        assert result.report["structural"], text
-        assert result.report["applied"] == []
-        assert read_exact(target) == "print('keep')\n"
-
-    traversal_bundle = tmp_path / "traversal.py"
-    write_text(
-        traversal_bundle,
-        f"# {scb.EDIT_FILE_MERGE} ../outside.py\n"
-        f"# {scb.SEARCH_MERGE}\nold\n"
-        f"# {scb.REPLACE_MERGE}\nnew\n"
-        f"# {scb.END_EDIT_MERGE}\n",
-    )
-    result = scb.apply_block_edits(str(traversal_bundle), str(tmp_path))
-    assert result.report["structural"]
-    assert result.report["applied"] == []
-
-
-def test_h12_cli_apply_edits_dry_run(tmp_path: Path):
-    target = tmp_path / "project" / "app.py"
-    write_text(target, "old\n")
-    bundle = tmp_path / "edits.py"
-    write_text(
-        bundle,
-        f"# {scb.EDIT_FILE_MERGE} project/app.py\n"
-        f"# {scb.SEARCH_MERGE}\nold\n"
-        f"# {scb.REPLACE_MERGE}\nnew\n"
-        f"# {scb.END_EDIT_MERGE}\n",
-    )
-    with patch.object(
-        sys,
-        "argv",
-        [
-            "source_code_bundler.py",
-            "--apply-edits",
-            str(bundle),
-            str(tmp_path),
-            "--dry-run",
-        ],
-    ):
-        assert scb.run_cli() == 0
-    assert read_exact(target) == "old\n"
-    with patch.object(
-        sys,
-        "argv",
-        ["source_code_bundler.py", "--apply-edits", str(bundle), str(tmp_path)],
-    ):
-        assert scb.run_cli() == 0
-    assert read_exact(target) == "new\n"
-
-
-# ---------------------------------------------------------------------------
 # Smart ordering, docs visibility, GUI persistence
 
 
@@ -1206,7 +1052,6 @@ def test_gui_llm_options_and_persistence(tmp_path: Path):
     try:
         app = scb.BundlerGUI(root, {})
         assert app.bundle_options == scb.BundleOptions()
-        assert app.dry_run.get() is True
 
         dialog = scb.OptionsDialog(app)
         dialog.on_profile_change("read")
@@ -1230,7 +1075,7 @@ def test_gui_llm_options_and_persistence(tmp_path: Path):
             max_file_lines=42,
         )
 
-        # Project save/open round-trips LLM and split/edit options.
+        # Project save/open round-trips LLM and split options.
         app.operation_mode.set("split")
         app.on_mode_change()
         app.source_var.set("/path/bundle.py")
@@ -1243,8 +1088,6 @@ def test_gui_llm_options_and_persistence(tmp_path: Path):
         app.restore_encoding.set(True)
         app.force_readonly.set(True)
         app.against_bundle_var.set("/path/original.py")
-        app.dry_run.set(False)
-        app.allow_multiple.set(True)
         project_path = tmp_path / "project.json"
         with (
             patch.object(
@@ -1272,8 +1115,6 @@ def test_gui_llm_options_and_persistence(tmp_path: Path):
         assert app.restore_encoding.get() is True
         assert app.force_readonly.get() is True
         assert app.against_bundle_var.get() == "/path/original.py"
-        assert app.dry_run.get() is False
-        assert app.allow_multiple.get() is True
     finally:
         with patch.object(scb, "save_config"), contextlib.suppress(tk.TclError):
             if root.winfo_exists():

@@ -172,12 +172,6 @@ ERROR_MSG_MERGE   = f"{SEPARATOR_MARKER} ERROR:"
 END_ERROR_MERGE   = f"{SEPARATOR_MARKER} END ERROR:"
 DELETE_FILE_MERGE = f"{SEPARATOR_MARKER} DELETE FILE:"
 
-# Optional SEARCH/REPLACE edit blocks
-EDIT_FILE_MERGE = f"{SEPARATOR_MARKER} EDIT FILE:"
-SEARCH_MERGE    = f"{SEPARATOR_MARKER} SEARCH"
-REPLACE_MERGE   = f"{SEPARATOR_MARKER} REPLACE"
-END_EDIT_MERGE  = f"{SEPARATOR_MARKER} END EDIT"
-
 _ENTRY_NAMES = {
     "main.py",
     "__main__.py",
@@ -233,7 +227,6 @@ def _build_header_lines(
         f"- End:    {END_FILE_MERGE} <path>",
         f"- Delete: {DELETE_FILE_MERGE} <path>   (needs --allow-delete)",
         f"- Error:  {START_ERROR_MERGE} <path> ... {END_ERROR_MERGE} <path>",
-        f"- Edit:   {EDIT_FILE_MERGE} <path> ... {SEARCH_MERGE} ... {REPLACE_MERGE} ... {END_EDIT_MERGE}",
         "",
         "RETURN PROTOCOL (edit profile):",
         "1. Return ONLY the FILE BLOCKS you changed or created, one DELETE line",
@@ -251,13 +244,6 @@ def _build_header_lines(
         "- Paths are relative to Path Base (see rule 7).",
         "- MAP/ELIDED entries are summaries, not full files. Ask for the full",
         "  FILE BLOCK of any path you need before editing it.",
-        "",
-        "EDIT MODE (optional, exact SEARCH/REPLACE blocks):",
-        f"- Format: {EDIT_FILE_MERGE} <path>, {SEARCH_MERGE}, exact old text,",
-        f"  {REPLACE_MERGE}, new text, {END_EDIT_MERGE}.",
-        "- SEARCH must be copied verbatim, including indentation; no fuzzy matching.",
-        "- Keep [[ SCB-ESCAPE ]] prefixes on marker-like payload lines.",
-        "- Apply with: python source_code_bundler.py --apply-edits <bundle> <target_dir> [--dry-run]",
         "",
         "RESTORE:",
         "  python source_code_bundler.py --split <bundle> <output_dir>",
@@ -294,10 +280,6 @@ START_ERROR_SPLIT = _create_split_pattern(START_ERROR_MERGE)
 ERROR_MSG_SPLIT   = _create_split_pattern(ERROR_MSG_MERGE)
 END_ERROR_SPLIT   = _create_split_pattern(END_ERROR_MERGE)
 DELETE_FILE_SPLIT = _create_split_pattern(DELETE_FILE_MERGE)
-EDIT_FILE_SPLIT   = _create_split_pattern(EDIT_FILE_MERGE)
-SEARCH_SPLIT      = _create_split_pattern(SEARCH_MERGE, has_arg=False)
-REPLACE_SPLIT     = _create_split_pattern(REPLACE_MERGE, has_arg=False)
-END_EDIT_SPLIT    = _create_split_pattern(END_EDIT_MERGE, has_arg=False)
 # fmt: on
 
 _CONTENT_SPLIT_PATTERNS = (
@@ -307,10 +289,6 @@ _CONTENT_SPLIT_PATTERNS = (
     ERROR_MSG_SPLIT,
     END_ERROR_SPLIT,
     DELETE_FILE_SPLIT,
-    EDIT_FILE_SPLIT,
-    SEARCH_SPLIT,
-    REPLACE_SPLIT,
-    END_EDIT_SPLIT,
 )
 
 
@@ -2111,255 +2089,6 @@ def split_source_code(
     )
 
 
-def apply_block_edits(
-    bundle_file: str,
-    target_dir: str,
-    *,
-    dry_run: bool = False,
-    allow_multiple: bool = False,
-    cancel_check: Callable[[], bool] | None = None,
-    warning_callback: WarningCallback | None = None,
-) -> OperationResult:
-    """Applies exact SEARCH/REPLACE blocks from a bundle to target files."""
-    report: dict[str, list[str]] = {
-        "applied": [],
-        "unchanged": [],
-        "errors": [],
-        "structural": [],
-        "written": [],
-    }
-    pending: list[dict[str, Any]] = []
-    state = "idle"
-    current_raw = ""
-    current_target: Path | None = None
-    search_lines: list[str] = []
-    replace_lines: list[str] = []
-
-    def reset_block() -> None:
-        nonlocal state, current_raw, current_target, search_lines, replace_lines
-        state = "idle"
-        current_raw = ""
-        current_target = None
-        search_lines = []
-        replace_lines = []
-
-    with open(bundle_file, "r", encoding="utf-8", newline="") as handle:
-        for line_number, line in enumerate(handle, 1):
-            if cancel_check and cancel_check():
-                raise OperationCancelled()
-            stripped = line.strip()
-
-            if state == "idle":
-                edit_match = EDIT_FILE_SPLIT.match(stripped)
-                if edit_match:
-                    current_raw = edit_match.group(2)
-                    current_target = _resolve_split_path(
-                        target_dir,
-                        current_raw,
-                        warning_callback=warning_callback,
-                        reject_symlinks=True,
-                    )
-                    if current_target is None:
-                        report["structural"].append(
-                            f"Unsafe edit path at line {line_number}: {current_raw}"
-                        )
-                        state = "skip_edit"
-                    else:
-                        state = "need_search"
-                    continue
-                if SEARCH_SPLIT.match(stripped) or REPLACE_SPLIT.match(stripped):
-                    report["structural"].append(
-                        f"SEARCH/REPLACE outside EDIT at line {line_number}"
-                    )
-                elif END_EDIT_SPLIT.match(stripped):
-                    report["structural"].append(
-                        f"END EDIT outside EDIT at line {line_number}"
-                    )
-                continue
-
-            if state == "skip_edit":
-                if END_EDIT_SPLIT.match(stripped):
-                    reset_block()
-                elif EDIT_FILE_SPLIT.match(stripped):
-                    report["structural"].append(f"Nested EDIT at line {line_number}")
-                continue
-
-            if state == "need_search":
-                if SEARCH_SPLIT.match(stripped):
-                    search_lines = []
-                    state = "search"
-                elif REPLACE_SPLIT.match(stripped):
-                    report["structural"].append(
-                        f"REPLACE without SEARCH at line {line_number}"
-                    )
-                    state = "skip_edit"
-                elif END_EDIT_SPLIT.match(stripped):
-                    report["structural"].append(
-                        f"END EDIT without SEARCH at line {line_number}"
-                    )
-                    reset_block()
-                elif EDIT_FILE_SPLIT.match(stripped):
-                    report["structural"].append(f"Nested EDIT at line {line_number}")
-                    reset_block()
-                continue
-
-            if state == "search":
-                if REPLACE_SPLIT.match(stripped):
-                    replace_lines = []
-                    state = "replace"
-                elif END_EDIT_SPLIT.match(stripped):
-                    report["structural"].append(
-                        f"END EDIT with open SEARCH at line {line_number}"
-                    )
-                    reset_block()
-                elif SEARCH_SPLIT.match(stripped):
-                    report["structural"].append(f"Nested SEARCH at line {line_number}")
-                    reset_block()
-                elif EDIT_FILE_SPLIT.match(stripped):
-                    report["structural"].append(f"Nested EDIT at line {line_number}")
-                    reset_block()
-                else:
-                    search_lines.append(_strip_escape_prefix(line))
-                continue
-
-            if state == "replace":
-                if END_EDIT_SPLIT.match(stripped):
-                    search_text = "".join(search_lines)
-                    replace_text = "".join(replace_lines)
-                    if not search_text:
-                        report["structural"].append(
-                            f"Empty SEARCH at line {line_number}"
-                        )
-                    elif current_target is not None:
-                        pending.append(
-                            {
-                                "raw": current_raw,
-                                "target": current_target,
-                                "search": search_text,
-                                "replace": replace_text,
-                            }
-                        )
-                    reset_block()
-                elif REPLACE_SPLIT.match(stripped):
-                    report["structural"].append(
-                        f"Duplicate REPLACE at line {line_number}"
-                    )
-                    reset_block()
-                elif SEARCH_SPLIT.match(stripped):
-                    report["structural"].append(f"Nested SEARCH at line {line_number}")
-                    reset_block()
-                elif EDIT_FILE_SPLIT.match(stripped):
-                    report["structural"].append(f"Nested EDIT at line {line_number}")
-                    reset_block()
-                else:
-                    replace_lines.append(_strip_escape_prefix(line))
-                continue
-
-    if state != "idle":
-        report["structural"].append("Unclosed EDIT block at EOF")
-
-    if report["structural"]:
-        return OperationResult(
-            mode="edit",
-            output_path=str(target_dir),
-            files_processed=0,
-            report=report,
-        )
-
-    grouped: dict[Path, list[dict[str, Any]]] = {}
-    order: list[Path] = []
-    raw_by_target: dict[Path, str] = {}
-    for item in pending:
-        target = item["target"]
-        if target not in grouped:
-            grouped[target] = []
-            order.append(target)
-            raw_by_target[target] = item["raw"]
-        grouped[target].append(item)
-
-    for target in order:
-        raw = raw_by_target[target]
-        if not target.is_file():
-            report["errors"].append(f"{raw}: target file not found")
-            continue
-        try:
-            with target.open("r", encoding="utf-8", newline="") as handle:
-                original = handle.read()
-        except (OSError, UnicodeError) as exc:
-            report["errors"].append(f"{raw}: cannot read target: {exc}")
-            continue
-
-        text = original
-        file_errors: list[str] = []
-        for item in grouped[target]:
-            search_text = item["search"]
-            count = text.count(search_text)
-            if count == 0:
-                snippet = (
-                    search_text.strip().splitlines()[0][:80]
-                    if search_text.strip()
-                    else ""
-                )
-                file_errors.append(f"{raw}: SEARCH text not found: {snippet!r}")
-                break
-            if count > 1 and not allow_multiple:
-                snippet = (
-                    search_text.strip().splitlines()[0][:80]
-                    if search_text.strip()
-                    else ""
-                )
-                file_errors.append(
-                    f"{raw}: SEARCH text matches {count} times: {snippet!r}"
-                )
-                break
-            if allow_multiple:
-                text = text.replace(search_text, item["replace"])
-            else:
-                text = text.replace(search_text, item["replace"], 1)
-
-        if file_errors:
-            report["errors"].extend(file_errors)
-            continue
-        if text == original:
-            report["unchanged"].append(raw)
-            continue
-        if dry_run:
-            report["applied"].append(raw)
-            continue
-
-        tmp_path: str | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                newline="",
-                dir=target.parent,
-                prefix=f".{target.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp_file:
-                tmp_path = tmp_file.name
-                tmp_file.write(text)
-            os.replace(tmp_path, target)
-            tmp_path = None
-        except OSError as exc:
-            report["errors"].append(f"{raw}: write failed: {exc}")
-            continue
-        finally:
-            if tmp_path is not None:
-                with contextlib.suppress(OSError):
-                    os.remove(tmp_path)
-        report["applied"].append(raw)
-        report["written"].append(raw)
-
-    return OperationResult(
-        mode="edit",
-        output_path=str(target_dir),
-        files_processed=len(report["written"]),
-        report=report,
-    )
-
-
 def apply_patch(
     patch_file: str,
     target_dir: str,
@@ -3638,7 +3367,6 @@ class BundlerGUI:
         self.mode_state: dict[str, dict] = {
             "merge": {"source": "", "destination": "", "source_files": []},
             "split": {"source": "", "destination": ""},
-            "edit": {"source": "", "destination": ""},
             "patch": {"source": "", "destination": ""},
         }
 
@@ -3646,12 +3374,10 @@ class BundlerGUI:
         self.merge_dest_history = list(config.get("merge_dest_history", []))[:10]
         self.split_source_history = list(config.get("split_source_history", []))[:10]
         self.split_dest_history = list(config.get("split_dest_history", []))[:10]
-        self.edit_source_history = list(config.get("edit_source_history", []))[:10]
-        self.edit_dest_history = list(config.get("edit_dest_history", []))[:10]
         self.patch_source_history = list(config.get("patch_source_history", []))[:10]
         self.patch_dest_history = list(config.get("patch_dest_history", []))[:10]
 
-        for mode in ("merge", "split", "edit", "patch"):
+        for mode in ("merge", "split", "patch"):
             source_hist, dest_hist = self._history_for_mode(mode)
             if source_hist:
                 self.mode_state[mode]["source"] = source_hist[0]
@@ -3680,10 +3406,6 @@ class BundlerGUI:
         )
         self.force_readonly = tk.BooleanVar(
             value=bool(config.get("force_readonly", False))
-        )
-        self.dry_run = tk.BooleanVar(value=bool(config.get("dry_run", True)))
-        self.allow_multiple = tk.BooleanVar(
-            value=bool(config.get("allow_multiple", False))
         )
         self.against_bundle_var = tk.StringVar(
             value=str(config.get("against_bundle", ""))
@@ -3741,8 +3463,6 @@ class BundlerGUI:
     def _history_for_mode(self, mode: str) -> tuple[list[str], list[str]]:
         if mode == "split":
             return self.split_source_history, self.split_dest_history
-        if mode == "edit":
-            return self.edit_source_history, self.edit_dest_history
         if mode == "patch":
             return self.patch_source_history, self.patch_dest_history
         return self.merge_source_history, self.merge_dest_history
@@ -3774,7 +3494,6 @@ class BundlerGUI:
         for value, label in (
             ("merge", "Merge"),
             ("split", "Split"),
-            ("edit", "Edit"),
             ("patch", "Patch"),
         ):
             mode_button = GRadioButton(
@@ -3827,19 +3546,6 @@ class BundlerGUI:
                 pady=2,
             )
             self.split_option_widgets.append(widget)
-
-        self.edit_options_row = ttk.Frame(mode_card, style="Surface.TFrame")
-        self.edit_options_row.grid(row=4, column=0, sticky="w", pady=(8, 0))
-        self.edit_option_widgets = []
-        for label, variable in (
-            ("Dry run (preview only)", self.dry_run),
-            ("Allow multiple matches", self.allow_multiple),
-        ):
-            widget = ttk.Checkbutton(
-                self.edit_options_row, text=label, variable=variable
-            )
-            widget.pack(side=tk.LEFT, padx=(0, 16))
-            self.edit_option_widgets.append(widget)
 
         paths_card = ttk.Frame(main, style="Card.TFrame", padding=12)
         paths_card.grid(row=2, column=0, sticky="nsew", pady=(0, 12))
@@ -4145,13 +3851,6 @@ class BundlerGUI:
             self.execute_button.config(text="Split")
             self.overwrite_check.config(state="normal")
             self.source_files_check.config(state="disabled")
-        elif mode == "edit":
-            self.source_label.config(text="Bundle File:")
-            self.destination_label.config(text="Target Directory:")
-            self.destination_button.config(text="Select")
-            self.execute_button.config(text="Apply Edits")
-            self.overwrite_check.config(state="disabled")
-            self.source_files_check.config(state="disabled")
         elif mode == "patch":
             self.source_label.config(text="Patch File:")
             self.destination_label.config(text="Target Directory:")
@@ -4174,10 +3873,6 @@ class BundlerGUI:
         else:
             self.against_row.grid_remove()
             self.split_options_row.grid_remove()
-        if mode == "edit":
-            self.edit_options_row.grid()
-        else:
-            self.edit_options_row.grid_remove()
 
         if mode == "merge" and self.source_files_mode.get():
             self.source_row.grid_remove()
@@ -4305,17 +4000,6 @@ class BundlerGUI:
             else:
                 valid = True
                 message = "Ready to split the bundle."
-        elif mode == "edit":
-            if not source:
-                message = "Select a bundle file."
-            elif not Path(source).is_file():
-                message = "Bundle file does not exist."
-                level = "warning"
-            elif not dest:
-                message = "Choose a target directory."
-            else:
-                valid = True
-                message = "Ready to apply edit blocks."
         else:
             if not source:
                 message = "Select a patch file."
@@ -4375,7 +4059,6 @@ class BundlerGUI:
             self.clear_files_button,
             self.files_tree,
             *self.split_option_widgets,
-            *self.edit_option_widgets,
             *self.mode_buttons,
         ]
         for widget in widgets:
@@ -4399,13 +4082,10 @@ class BundlerGUI:
                 [("Patch files", "*.patch *.diff"), ("All files", "*.*")],
                 parent=self.root,
             )
-        elif self.current_mode in ("split", "edit"):
-            title = (
-                "Select Bundled Source File"
-                if self.current_mode == "split"
-                else "Select Edit Bundle File"
+        elif self.current_mode == "split":
+            selected = select_file(
+                "Select Bundled Source File", self._filetypes, parent=self.root
             )
-            selected = select_file(title, self._filetypes, parent=self.root)
         else:
             selected = select_directory("Select Source Directory", parent=self.root)
         if selected:
@@ -4419,7 +4099,7 @@ class BundlerGUI:
             self.against_bundle_var.set(selected)
 
     def select_destination(self) -> None:
-        if self.current_mode in ("split", "edit", "patch"):
+        if self.current_mode in ("split", "patch"):
             title = (
                 "Select Output Directory"
                 if self.current_mode == "split"
@@ -4459,8 +4139,6 @@ class BundlerGUI:
         current_restore_eol = self.restore_eol.get()
         current_restore_encoding = self.restore_encoding.get()
         current_force = self.force_readonly.get()
-        current_dry_run = self.dry_run.get()
-        current_allow_multiple = self.allow_multiple.get()
 
         if (
             mode == "merge"
@@ -4536,15 +4214,6 @@ class BundlerGUI:
                         restore_encoding=current_restore_encoding,
                         force=current_force,
                     )
-                elif mode == "edit":
-                    result = apply_block_edits(
-                        src,
-                        dst,
-                        dry_run=current_dry_run,
-                        allow_multiple=current_allow_multiple,
-                        cancel_check=cancel_check,
-                        warning_callback=warning_callback,
-                    )
                 elif mode == "patch":
                     result = apply_patch(
                         src,
@@ -4612,17 +4281,6 @@ class BundlerGUI:
                         summary += "\nReport:\n" + "\n".join(
                             _format_report_lines(report)
                         )
-                elif done_mode == "edit":
-                    applied = len(report.get("applied", []))
-                    summary = (
-                        f"Edit blocks processed for:\n{done_dst}\n\nApplied: {applied}"
-                    )
-                    if report:
-                        summary += "\nReport:\n" + "\n".join(
-                            _format_report_lines(report, _EDIT_REPORT_KEYS)
-                        )
-                    if self.dry_run.get():
-                        summary += "\n\nDry run: no files were written."
                 elif done_mode == "patch":
                     summary = "Patch applied successfully."
                 else:
@@ -4643,12 +4301,6 @@ class BundlerGUI:
                     and report.get("structural")
                 ):
                     self._set_status("Verification found structural issues.", "warning")
-                elif done_mode == "edit" and (
-                    report.get("errors") or report.get("structural")
-                ):
-                    self._set_status(
-                        "Edit block application found problems.", "warning"
-                    )
                 else:
                     self._set_status("Operation completed.", "success")
                 self._show_completion("Operation Complete", summary, done_dst)
@@ -4774,8 +4426,6 @@ class BundlerGUI:
             self.merge_dest_history,
             self.split_source_history,
             self.split_dest_history,
-            self.edit_source_history,
-            self.edit_dest_history,
             self.patch_source_history,
             self.patch_dest_history,
         ):
@@ -4840,8 +4490,6 @@ class BundlerGUI:
             "restore_eol": self.restore_eol,
             "restore_encoding": self.restore_encoding,
             "force_readonly": self.force_readonly,
-            "dry_run": self.dry_run,
-            "allow_multiple": self.allow_multiple,
         }
         for key, variable in flag_mapping.items():
             if key in project_config:
@@ -4854,8 +4502,6 @@ class BundlerGUI:
             "merge_dest_history": self.merge_dest_history,
             "split_source_history": self.split_source_history,
             "split_dest_history": self.split_dest_history,
-            "edit_source_history": self.edit_source_history,
-            "edit_dest_history": self.edit_dest_history,
             "patch_source_history": self.patch_source_history,
             "patch_dest_history": self.patch_dest_history,
         }
@@ -4865,13 +4511,13 @@ class BundlerGUI:
                 target[:] = [str(item) for item in value[:10]]
 
         mode = project_config.get("operation_mode", self.current_mode)
-        if mode not in ("merge", "split", "edit", "patch"):
+        if mode not in ("merge", "split", "patch"):
             mode = "merge"
 
         self.operation_mode.set(mode)
         self.current_mode = mode
 
-        for mode_name in ("merge", "split", "edit", "patch"):
+        for mode_name in ("merge", "split", "patch"):
             source_hist, dest_hist = self._history_for_mode(mode_name)
             state = self.mode_state[mode_name]
             state["source"] = source_hist[0] if source_hist else ""
@@ -4886,7 +4532,6 @@ class BundlerGUI:
                     for hist in (
                         self.merge_source_history,
                         self.split_source_history,
-                        self.edit_source_history,
                         self.patch_source_history,
                     )
                     if hist
@@ -4900,7 +4545,6 @@ class BundlerGUI:
                     for hist in (
                         self.merge_dest_history,
                         self.split_dest_history,
-                        self.edit_dest_history,
                         self.patch_dest_history,
                     )
                     if hist
@@ -4945,8 +4589,6 @@ class BundlerGUI:
                 "merge_dest_history": list(self.merge_dest_history),
                 "split_source_history": list(self.split_source_history),
                 "split_dest_history": list(self.split_dest_history),
-                "edit_source_history": list(self.edit_source_history),
-                "edit_dest_history": list(self.edit_dest_history),
                 "patch_source_history": list(self.patch_source_history),
                 "patch_dest_history": list(self.patch_dest_history),
                 "bundle_options": asdict(self.bundle_options),
@@ -4957,8 +4599,6 @@ class BundlerGUI:
                 "restore_eol": self.restore_eol.get(),
                 "restore_encoding": self.restore_encoding.get(),
                 "force_readonly": self.force_readonly.get(),
-                "dry_run": self.dry_run.get(),
-                "allow_multiple": self.allow_multiple.get(),
                 "against_bundle": self.against_bundle_var.get(),
             }
             with open(filename, "w", encoding="utf-8") as f:
@@ -5014,8 +4654,6 @@ class BundlerGUI:
         config["merge_dest_history"] = list(self.merge_dest_history)
         config["split_source_history"] = list(self.split_source_history)
         config["split_dest_history"] = list(self.split_dest_history)
-        config["edit_source_history"] = list(self.edit_source_history)
-        config["edit_dest_history"] = list(self.edit_dest_history)
         config["patch_source_history"] = list(self.patch_source_history)
         config["patch_dest_history"] = list(self.patch_dest_history)
         config["bundle_options"] = asdict(self.bundle_options)
@@ -5026,8 +4664,6 @@ class BundlerGUI:
         config["restore_eol"] = self.restore_eol.get()
         config["restore_encoding"] = self.restore_encoding.get()
         config["force_readonly"] = self.force_readonly.get()
-        config["dry_run"] = self.dry_run.get()
-        config["allow_multiple"] = self.allow_multiple.get()
         config["against_bundle"] = self.against_bundle_var.get()
         config["filters"] = [f.copy() for f in self.filter_rules]
         config["recent_projects"] = list(self.recent_projects)
@@ -5551,14 +5187,6 @@ _REPORT_KEYS = (
     "mismatch",
 )
 
-_EDIT_REPORT_KEYS = (
-    "applied",
-    "unchanged",
-    "written",
-    "errors",
-    "structural",
-)
-
 
 def _format_report_lines(
     report: dict[str, list[str]],
@@ -5615,7 +5243,6 @@ def run_cli() -> int:
             "  python source_code_bundler.py --split edits.py ./out --against bundle.py "
             "--overwrite --only-changed --allow-delete\n"
             "  python source_code_bundler.py --split edits.py ./out --against bundle.py --verify\n"
-            "  python source_code_bundler.py --apply-edits edits.py ./target --dry-run\n"
             "  python source_code_bundler.py --patch changes.patch ./target --strip 2"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -5646,13 +5273,6 @@ def run_cli() -> int:
         nargs=2,
         metavar=("SOURCE_FILE", "OUTPUT_DIR"),
         help="Split bundled file to output directory",
-    )
-
-    group.add_argument(
-        "--apply-edits",
-        nargs=2,
-        metavar=("BUNDLE_FILE", "TARGET_DIR"),
-        help="Apply SEARCH/REPLACE edit blocks from a bundle to target files",
     )
 
     group.add_argument(
@@ -5782,16 +5402,6 @@ def run_cli() -> int:
         action="store_true",
         help="Allow splitting read-only (editable: no) bundles",
     )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Report block edits without writing (--apply-edits only)",
-    )
-    parser.add_argument(
-        "--allow-multiple",
-        action="store_true",
-        help="Allow multiple SEARCH matches per edit block (--apply-edits only)",
-    )
 
     args = parser.parse_args()
 
@@ -5843,10 +5453,6 @@ def run_cli() -> int:
             "Error: --against updates an existing tree; add --overwrite, "
             "or use --verify for a read-only check."
         )
-        return 1
-
-    if (args.dry_run or args.allow_multiple) and not args.apply_edits:
-        print("Error: --dry-run/--allow-multiple require --apply-edits.")
         return 1
 
     if args.merge:
@@ -5919,28 +5525,6 @@ def run_cli() -> int:
             return 0
         except Exception as e:  # noqa: BLE001
             print(f"Error during split: {e}")
-            return 1
-    elif args.apply_edits:
-        bundle_file, target_dir = args.apply_edits
-        info(f"Applying edit blocks from '{bundle_file}' to '{target_dir}'...")
-        try:
-            result = apply_block_edits(
-                bundle_file,
-                target_dir,
-                dry_run=args.dry_run,
-                allow_multiple=args.allow_multiple,
-            )
-            report = result.report
-            if args.dry_run:
-                info("Dry run: no files were written.")
-            info(f"Edit blocks processed: {len(report.get('applied', []))}.")
-            for line in _format_report_lines(report, _EDIT_REPORT_KEYS):
-                info(line)
-            if report.get("structural") or report.get("errors"):
-                return 1
-            return 0
-        except Exception as e:  # noqa: BLE001
-            print(f"Error during edit application: {e}")
             return 1
     elif args.patch:
         patch_file, target_dir = args.patch
