@@ -71,6 +71,13 @@ COLORS = {
     "warning": "#B45309",
     "danger": "#DC2626",
     "disabled": "#94A3B8",
+    "on_primary": "#FFFFFF",
+    "button_idle": "#E2E8F0",
+    "button_idle_hover": "#CBD5E1",
+    "button_idle_pressed": "#B6C2D2",
+    "danger_soft": "#FEE2E2",
+    "danger_soft_hover": "#FECACA",
+    "danger_soft_pressed": "#FCA5A5",
 }
 
 DEFAULT_EXTENSIONS = [
@@ -184,6 +191,7 @@ _ENTRY_NAMES = {
     "main.go",
     "main.c",
 }
+# fmt: on
 
 
 def _build_header_lines(
@@ -254,8 +262,9 @@ def _build_header_lines(
 
 BUNDLE_HEADER_LINES = _build_header_lines()
 
+
 # Split Regex Patterns
-def _create_split_pattern(marker, *, has_arg: bool = True):
+def _create_split_pattern(marker: str, *, has_arg: bool = True):
     """Creates a regex pattern for splitting content based on a marker.
 
     Args:
@@ -267,12 +276,11 @@ def _create_split_pattern(marker, *, has_arg: bool = True):
     """
     suffix = r"(?:\s*(?:\*/|-->)?)?$"
     if has_arg:
-        return re.compile(
-            r"^(\S+)\s+" + re.escape(marker) + r"\s+(.+?)" + suffix
-        )
+        return re.compile(r"^(\S+)\s+" + re.escape(marker) + r"\s+(.+?)" + suffix)
     return re.compile(r"^(\S+)\s+" + re.escape(marker) + suffix)
 
 
+# fmt: off
 START_FILE_SPLIT  = _create_split_pattern(START_FILE_MERGE)
 END_FILE_SPLIT    = _create_split_pattern(END_FILE_MERGE)
 START_ERROR_SPLIT = _create_split_pattern(START_ERROR_MERGE)
@@ -289,6 +297,10 @@ _CONTENT_SPLIT_PATTERNS = (
     END_ERROR_SPLIT,
     DELETE_FILE_SPLIT,
 )
+
+
+# ==============================================================================
+# Types and Dataclasses
 
 
 class FilterRule(TypedDict):
@@ -385,9 +397,13 @@ class _PreparedEntry:
     mapped: bool = False
 
 
-
 ProgressCallback = Callable[[int, int], None]
 WarningCallback = Callable[[str], None]
+
+
+# ==============================================================================
+# Content and Text Helpers
+
 
 def _warn(message: str, warning_callback: WarningCallback | None = None) -> None:
     """Reports a warning to a callback or stdout."""
@@ -725,6 +741,11 @@ def _dedupe_filter_rules(rules: list[dict[str, Any]]) -> list[FilterRule]:
         seen.add(key)
         result.append({"rule": normalized, "active": bool(rule.get("active", True))})
     return result
+
+
+def _copy_filter_rules(rules: list[FilterRule]) -> list[FilterRule]:
+    """Returns a deduped copy of filter rules safe to mutate independently."""
+    return _dedupe_filter_rules([dict(rule) for rule in rules])
 
 
 # ==============================================================================
@@ -1076,7 +1097,6 @@ _INDEX_KEYS = {
     "SHA256",
     "ENC",
     "EOL",
-    "ROLE",
     "MAP",
     "ELIDED",
 }
@@ -1161,9 +1181,6 @@ def _read_header_meta(bundle_path: str) -> dict[str, str]:
                     "profile",
                     "editable",
                     "line_numbers",
-                    "map",
-                    "elided",
-                    "token_method",
                 }:
                     result[normalized_key] = value.strip().lower()
     except OSError:
@@ -1293,30 +1310,30 @@ def _write_bundle(
         ) as outfile:
             tmp_path = outfile.name
 
-            def write_index_line(text: str) -> None:
+            def write_comment_line(text: str) -> None:
                 nonlocal total_chars
                 line = _format_comment_line(text, bundle_suffix) + "\n"
                 outfile.write(line)
                 total_chars += len(line)
 
             for header_line in header_lines:
-                write_index_line(header_line)
-            write_index_line("")
-            write_index_line(START_FILE_INDEX)
-            write_index_line(f"Total Files: {total_files}")
+                write_comment_line(header_line)
+            write_comment_line("")
+            write_comment_line(START_FILE_INDEX)
+            write_comment_line(f"Total Files: {total_files}")
             if error_count:
-                write_index_line(f"Total Errors: {error_count}")
-            write_index_line(f"Total Content Tokens (est): {total_tokens}")
-            write_index_line(
+                write_comment_line(f"Total Errors: {error_count}")
+            write_comment_line(f"Total Content Tokens (est): {total_tokens}")
+            write_comment_line(
                 f"Token Method: {token_method} (content only; markers excluded)"
             )
             if path_base:
-                write_index_line(f"Path Base: {path_base}")
+                write_comment_line(f"Path Base: {path_base}")
             if mapped_any:
-                write_index_line("Map: yes")
+                write_comment_line("Map: yes")
             if elided_any:
-                write_index_line("Elided: yes")
-            write_index_line("")
+                write_comment_line("Elided: yes")
+            write_comment_line("")
 
             for prepared in prepared_entries:
                 display_path = prepared.entry.display_path
@@ -1335,13 +1352,13 @@ def _write_bundle(
                         parts.append("MAP: yes")
                     if prepared.elided:
                         parts.append("ELIDED: yes")
-                    write_index_line(" | ".join(parts))
+                    write_comment_line(" | ".join(parts))
                 else:
                     reason = prepared.error_reason or _error_reason(prepared.error)
-                    write_index_line(
+                    write_comment_line(
                         f"{display_path.ljust(max_path_len)} [Error: {reason}]"
                     )
-            write_index_line(END_FILE_INDEX)
+            write_comment_line(END_FILE_INDEX)
             outfile.write("\n")
             total_chars += 1
 
@@ -1391,6 +1408,50 @@ def _write_bundle(
                 os.remove(tmp_path)
 
     return total_chars // 4
+
+
+def _write_merged_bundle(
+    entries: list[_BundleEntry],
+    output_path: Path,
+    path_base: str,
+    progress_callback: ProgressCallback | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    *,
+    options: BundleOptions | None = None,
+    warning_callback: WarningCallback | None = None,
+) -> OperationResult:
+    """Sorts entries, writes the bundle, and warns about unreadable files."""
+    options = options or BundleOptions()
+    if options.order == "smart":
+        entries.sort(key=_order_key)
+    else:
+        entries.sort(key=lambda entry: entry.display_path)
+    prepared, max_size_len, max_lines_len = _prepare_entries(
+        entries, cancel_check=cancel_check, options=options
+    )
+    token_estimate = _write_bundle(
+        output_path,
+        prepared,
+        max_size_len,
+        max_lines_len,
+        progress_callback,
+        cancel_check=cancel_check,
+        options=options,
+        path_base=path_base,
+    )
+    for prepared_entry in prepared:
+        if prepared_entry.error is not None:
+            _warn(
+                f"Warning: Could not read file {prepared_entry.entry.path}: "
+                f"{prepared_entry.error}",
+                warning_callback,
+            )
+    return OperationResult(
+        mode="merge",
+        output_path=str(output_path),
+        files_processed=len(entries),
+        token_estimate=token_estimate,
+    )
 
 
 def merge_source_files(
@@ -1490,10 +1551,6 @@ def merge_source_files(
         _BundleEntry(file_path, display_path)
         for file_path, display_path in zip(valid_files, display_paths)
     ]
-    if options.order == "smart":
-        entries.sort(key=_order_key)
-    else:
-        entries.sort(key=lambda entry: entry.display_path)
     try:
         common_base = Path(
             os.path.commonpath([str(path.parent) for path in valid_files])
@@ -1501,30 +1558,14 @@ def merge_source_files(
         path_base = f"common parent of selected files ({common_base})"
     except ValueError:
         path_base = "common parent of selected files (cross-volume)"
-    prepared, max_size_len, max_lines_len = _prepare_entries(
-        entries, cancel_check=cancel_check, options=options
-    )
-    token_estimate = _write_bundle(
+    return _write_merged_bundle(
+        entries,
         output_path,
-        prepared,
-        max_size_len,
-        max_lines_len,
+        path_base,
         progress_callback,
         cancel_check=cancel_check,
         options=options,
-        path_base=path_base,
-    )
-    for prepared_entry in prepared:
-        if prepared_entry.error is not None:
-            _warn(
-                f"Warning: Could not read file {prepared_entry.entry.path}: {prepared_entry.error}",
-                warning_callback,
-            )
-    return OperationResult(
-        mode="merge",
-        output_path=str(output_path),
-        files_processed=total_files,
-        token_estimate=token_estimate,
+        warning_callback=warning_callback,
     )
 
 
@@ -1608,40 +1649,36 @@ def merge_source_folder(
         display_path = Path(rel_path_display).as_posix()
         file_entries.append(_BundleEntry(file_path, display_path))
 
-    if options.order == "smart":
-        file_entries.sort(key=_order_key)
-    else:
-        file_entries.sort(key=lambda entry: entry.display_path)
     if not file_entries:
         raise ValueError("No valid files to merge.")
 
     folder_name = source_path.name or str(source_path)
     path_base = f"parent of {folder_name}/ (paths include {folder_name}/)"
-    prepared, max_size_len, max_lines_len = _prepare_entries(
-        file_entries, cancel_check=cancel_check, options=options
-    )
-    token_estimate = _write_bundle(
+    return _write_merged_bundle(
+        file_entries,
         output_path,
-        prepared,
-        max_size_len,
-        max_lines_len,
+        path_base,
         progress_callback,
         cancel_check=cancel_check,
         options=options,
-        path_base=path_base,
+        warning_callback=warning_callback,
     )
-    for prepared_entry in prepared:
-        if prepared_entry.error is not None:
-            _warn(
-                f"Warning: Could not read file {prepared_entry.entry.path}: {prepared_entry.error}",
-                warning_callback,
-            )
-    return OperationResult(
-        mode="merge",
-        output_path=str(output_path),
-        files_processed=len(file_entries),
-        token_estimate=token_estimate,
-    )
+
+
+_REPORT_KEYS = (
+    "changed",
+    "identical",
+    "new",
+    "omitted",
+    "written",
+    "skipped",
+    "deleted",
+    "delete_missing",
+    "structural",
+    "filtered",
+    "error_entries",
+    "mismatch",
+)
 
 
 def split_source_code(
@@ -1715,20 +1752,7 @@ def split_source_code(
     else:
         numbering_enabled = bool(line_numbers)
 
-    report: dict[str, list[str]] = {
-        "changed": [],
-        "identical": [],
-        "new": [],
-        "omitted": [],
-        "deleted": [],
-        "delete_missing": [],
-        "structural": [],
-        "filtered": [],
-        "error_entries": [],
-        "written": [],
-        "skipped": [],
-        "mismatch": [],
-    }
+    report: dict[str, list[str]] = {key: [] for key in _REPORT_KEYS}
     seen: set[str] = set()
     total_bytes = source_path.stat().st_size
     bytes_read = 0
@@ -1768,311 +1792,301 @@ def split_source_code(
                     os.remove(tmp_path)
         return final_path
 
-    try:
-        with source_path.open("r", encoding="utf-8", newline="") as handle:
-            for line_number, line in enumerate(handle, 1):
-                bytes_read += len(line.encode("utf-8"))
-                if cancel_check and cancel_check():
-                    raise OperationCancelled()
-                if progress_callback and line_number % 100 == 0:
-                    progress_callback(bytes_read, total_bytes)
+    with source_path.open("r", encoding="utf-8", newline="") as handle:
+        for line_number, line in enumerate(handle, 1):
+            bytes_read += len(line.encode("utf-8"))
+            if cancel_check and cancel_check():
+                raise OperationCancelled()
+            if progress_callback and line_number % 100 == 0:
+                progress_callback(bytes_read, total_bytes)
 
-                gutter_line = line
-                if numbering_enabled:
-                    candidate = _GUTTER_SPLIT.sub("", line, count=1)
-                    if candidate != line:
-                        gutter_line = candidate
-                stripped = gutter_line.strip()
+            gutter_line = line
+            if numbering_enabled:
+                candidate = _GUTTER_SPLIT.sub("", line, count=1)
+                if candidate != line:
+                    gutter_line = candidate
+            stripped = gutter_line.strip()
 
-                if skip_error_block:
-                    if END_ERROR_SPLIT.match(stripped):
-                        skip_error_block = False
-                    continue
+            if skip_error_block:
+                if END_ERROR_SPLIT.match(stripped):
+                    skip_error_block = False
+                continue
 
-                start_match = START_FILE_SPLIT.match(stripped)
-                if start_match:
-                    if current_block is not None:
-                        report["structural"].append(
-                            f"Unclosed block at line {line_number}: "
-                            f"{current_block['raw']} (started line {current_block['line_number']})"
-                        )
-                        current_block = None
-
-                    original_path_str = start_match.group(2)
-                    normalized_path = _normalize_index_path(original_path_str)
-                    target_path = _resolve_split_path(
-                        output_dir,
-                        original_path_str,
-                        warning_callback=warning_callback,
-                        reject_symlinks=True,
-                    )
-                    block: dict[str, Any] = {
-                        "raw": original_path_str,
-                        "norm": normalized_path,
-                        "target_path": target_path,
-                        "meta": recon_index.get(normalized_path, {}),
-                        "line_number": line_number,
-                        "buffer": [],
-                        "text_hash": hashlib.sha256(),
-                        "wrote_any": False,
-                        "last_ended": True,
-                        "content_lines": 0,
-                        "gutter_matched": 0,
-                        "filtered": False,
-                        "unsafe": target_path is None,
-                    }
-                    if target_path is None:
-                        report["structural"].append(
-                            f"Unsafe path rejected at line {line_number}: {original_path_str}"
-                        )
-                    elif _matches_filter(target_path, filters):
-                        _warn(
-                            f"Skipping filtered path: {original_path_str}",
-                            warning_callback,
-                        )
-                        report["filtered"].append(original_path_str)
-                        block["filtered"] = True
-                    current_block = block
-                    continue
-
-                end_match = END_FILE_SPLIT.match(stripped)
-                if end_match:
-                    end_raw = end_match.group(2)
-                    if current_block is None:
-                        report["structural"].append(
-                            f"END without START at line {line_number}: {end_raw}"
-                        )
-                        continue
-                    if _normalize_index_path(end_raw) != current_block["norm"]:
-                        report["structural"].append(
-                            f"Mismatched END at line {line_number}: "
-                            f"expected {current_block['raw']}, got {end_raw}"
-                        )
-                        current_block = None
-                        continue
-
-                    block = current_block
-                    current_block = None
-                    seen.add(block["norm"])
-                    if block["filtered"] or block["unsafe"]:
-                        continue
-
-                    if (
-                        numbering_enabled
-                        and block["content_lines"] > 0
-                        and block["gutter_matched"] == 0
-                    ):
-                        message = (
-                            "Numbered bundle has no gutter lines for block: "
-                            f"{block['raw']}"
-                        )
-                        _warn(message, warning_callback)
-                        report["structural"].append(message)
-                        continue
-
-                    if block["wrote_any"] and not block["last_ended"]:
-                        block["text_hash"].update(b"\n")
-                        padding = "\n"
-                        if restore_eol and block["meta"].get("EOL") in {
-                            "crlf",
-                            "lf",
-                            "cr",
-                        }:
-                            padding = convert_eol("\n", block["meta"]["EOL"])
-                        buffer_text = "".join(block["buffer"]) + padding
-                    else:
-                        buffer_text = "".join(block["buffer"])
-
-                    digest = block["text_hash"].hexdigest()
-                    meta = block["meta"]
-                    if meta is None or not meta:
-                        if block["norm"] not in recon_index:
-                            report["new"].append(block["raw"])
-                    else:
-                        claimed = meta.get("SHA256")
-                        if claimed:
-                            if claimed == digest:
-                                report["identical"].append(block["raw"])
-                            else:
-                                report["changed"].append(block["raw"])
-                    if strict:
-                        own_meta = own_index.get(block["norm"])
-                        if (
-                            own_meta
-                            and own_meta.get("SHA256")
-                            and own_meta["SHA256"] != digest
-                        ):
-                            report["mismatch"].append(block["raw"])
-
-                    out_encoding = "utf-8"
-                    if restore_encoding and meta.get("ENC"):
-                        candidate = meta["ENC"]
-                        try:
-                            codecs.lookup(candidate)
-                            out_encoding = candidate
-                        except LookupError:
-                            _warn(
-                                f"Unknown encoding {candidate} for {block['norm']}; using UTF-8",
-                                warning_callback,
-                            )
-                    try:
-                        encoded = buffer_text.encode(out_encoding)
-                    except (UnicodeEncodeError, LookupError) as exc:
-                        _warn(
-                            f"Could not encode {block['norm']} as {out_encoding}; "
-                            f"using UTF-8: {exc}",
-                            warning_callback,
-                        )
-                        encoded = buffer_text.encode("utf-8")
-                    exact_hash = hashlib.sha256(encoded).hexdigest()
-
-                    if verify:
-                        continue
-
-                    target_path = block["target_path"]
-                    if target_path is None:
-                        continue
-                    if (
-                        only_changed
-                        and target_path.is_file()
-                        and _hash_file_bytes(target_path) == exact_hash
-                    ):
-                        report["skipped"].append(block["raw"])
-                        continue
-                    try:
-                        write_block_file(target_path, encoded)
-                    except (OSError, RuntimeError, ValueError) as exc:
-                        _warn(
-                            f"Error creating file {target_path}: {exc}",
-                            warning_callback,
-                        )
-                        report["structural"].append(
-                            f"Error writing {block['raw']}: {exc}"
-                        )
-                        continue
-                    files_written += 1
-                    report["written"].append(block["raw"])
-                    continue
-
-                if START_ERROR_SPLIT.match(stripped):
-                    error_match = START_ERROR_SPLIT.match(stripped)
-                    if error_match:
-                        error_raw = error_match.group(2)
-                        error_norm = _normalize_index_path(error_raw)
-                        if current_block is not None and (
-                            current_block["content_lines"] > 0
-                            or current_block["norm"] != error_norm
-                        ):
-                            report["structural"].append(
-                                f"Unclosed block before ERROR at line {line_number}: "
-                                f"{current_block['raw']} "
-                                f"(started line {current_block['line_number']})"
-                            )
-                        current_block = None
-                        seen.add(error_norm)
-                        report["error_entries"].append(error_raw)
-                    else:
-                        current_block = None
-                    skip_error_block = True
-                    continue
-
-                if ERROR_MSG_SPLIT.match(stripped):
-                    continue
-
-                del_match = DELETE_FILE_SPLIT.match(stripped)
-                if del_match:
-                    raw_delete = del_match.group(2)
-                    if current_block is not None:
-                        report["structural"].append(
-                            f"DELETE inside open block at line {line_number}: {raw_delete}"
-                        )
-                        continue
-                    target_path = _resolve_split_path(
-                        output_dir,
-                        raw_delete,
-                        warning_callback=warning_callback,
-                        reject_symlinks=True,
-                    )
-                    if target_path is None:
-                        report["structural"].append(
-                            f"Unsafe delete path rejected at line {line_number}: {raw_delete}"
-                        )
-                        continue
-                    if not allow_delete:
-                        _warn(
-                            f"Deletion requested but not allowed (ignored): {raw_delete}",
-                            warning_callback,
-                        )
-                        continue
-                    try:
-                        exists = target_path.exists() or target_path.is_symlink()
-                    except OSError:
-                        exists = False
-                    if not exists:
-                        report["delete_missing"].append(raw_delete)
-                        continue
-                    try:
-                        mode = os.lstat(target_path).st_mode
-                    except OSError as exc:
-                        report["structural"].append(
-                            f"Could not inspect delete target {raw_delete}: {exc}"
-                        )
-                        continue
-                    if not stat.S_ISREG(mode):
-                        _warn(
-                            f"Refusing to delete non-regular file: {raw_delete}",
-                            warning_callback,
-                        )
-                        report["structural"].append(
-                            f"Refused to delete non-regular file: {raw_delete}"
-                        )
-                        continue
-                    if verify:
-                        report["deleted"].append(raw_delete)
-                    else:
-                        try:
-                            target_path.unlink()
-                            report["deleted"].append(raw_delete)
-                        except OSError as exc:
-                            _warn(
-                                f"Could not delete {target_path}: {exc}",
-                                warning_callback,
-                            )
-                            report["structural"].append(
-                                f"Could not delete {raw_delete}: {exc}"
-                            )
-                    continue
-
+            start_match = START_FILE_SPLIT.match(stripped)
+            if start_match:
                 if current_block is not None:
-                    payload_line = gutter_line
-                    if numbering_enabled and gutter_line != line:
-                        current_block["gutter_matched"] += 1
-                    payload = _strip_escape_prefix(payload_line)
-                    normalized = payload.replace("\r\n", "\n").replace("\r", "\n")
-                    current_block["text_hash"].update(normalized.encode("utf-8"))
-                    current_block["content_lines"] += 1
-                    out_payload = payload
-                    if restore_eol and current_block["meta"].get("EOL") in {
+                    report["structural"].append(
+                        f"Unclosed block at line {line_number}: "
+                        f"{current_block['raw']} (started line {current_block['line_number']})"
+                    )
+                    current_block = None
+
+                original_path_str = start_match.group(2)
+                normalized_path = _normalize_index_path(original_path_str)
+                target_path = _resolve_split_path(
+                    output_dir,
+                    original_path_str,
+                    warning_callback=warning_callback,
+                    reject_symlinks=True,
+                )
+                block: dict[str, Any] = {
+                    "raw": original_path_str,
+                    "norm": normalized_path,
+                    "target_path": target_path,
+                    "meta": recon_index.get(normalized_path, {}),
+                    "line_number": line_number,
+                    "buffer": [],
+                    "text_hash": hashlib.sha256(),
+                    "wrote_any": False,
+                    "last_ended": True,
+                    "content_lines": 0,
+                    "gutter_matched": 0,
+                    "filtered": False,
+                    "unsafe": target_path is None,
+                }
+                if target_path is None:
+                    report["structural"].append(
+                        f"Unsafe path rejected at line {line_number}: {original_path_str}"
+                    )
+                elif _matches_filter(target_path, filters):
+                    _warn(
+                        f"Skipping filtered path: {original_path_str}",
+                        warning_callback,
+                    )
+                    report["filtered"].append(original_path_str)
+                    block["filtered"] = True
+                current_block = block
+                continue
+
+            end_match = END_FILE_SPLIT.match(stripped)
+            if end_match:
+                end_raw = end_match.group(2)
+                if current_block is None:
+                    report["structural"].append(
+                        f"END without START at line {line_number}: {end_raw}"
+                    )
+                    continue
+                if _normalize_index_path(end_raw) != current_block["norm"]:
+                    report["structural"].append(
+                        f"Mismatched END at line {line_number}: "
+                        f"expected {current_block['raw']}, got {end_raw}"
+                    )
+                    current_block = None
+                    continue
+
+                block = current_block
+                current_block = None
+                seen.add(block["norm"])
+                if block["filtered"] or block["unsafe"]:
+                    continue
+
+                if (
+                    numbering_enabled
+                    and block["content_lines"] > 0
+                    and block["gutter_matched"] == 0
+                ):
+                    message = (
+                        f"Numbered bundle has no gutter lines for block: {block['raw']}"
+                    )
+                    _warn(message, warning_callback)
+                    report["structural"].append(message)
+                    continue
+
+                if block["wrote_any"] and not block["last_ended"]:
+                    block["text_hash"].update(b"\n")
+                    padding = "\n"
+                    if restore_eol and block["meta"].get("EOL") in {
                         "crlf",
                         "lf",
                         "cr",
                     }:
-                        out_payload = convert_eol(payload, current_block["meta"]["EOL"])
-                    current_block["buffer"].append(out_payload)
-                    current_block["wrote_any"] = current_block["wrote_any"] or bool(
-                        payload
+                        padding = convert_eol("\n", block["meta"]["EOL"])
+                    buffer_text = "".join(block["buffer"]) + padding
+                else:
+                    buffer_text = "".join(block["buffer"])
+
+                digest = block["text_hash"].hexdigest()
+                meta = block["meta"]
+                if meta is None or not meta:
+                    if block["norm"] not in recon_index:
+                        report["new"].append(block["raw"])
+                else:
+                    claimed = meta.get("SHA256")
+                    if claimed:
+                        if claimed == digest:
+                            report["identical"].append(block["raw"])
+                        else:
+                            report["changed"].append(block["raw"])
+                if strict:
+                    own_meta = own_index.get(block["norm"])
+                    if (
+                        own_meta
+                        and own_meta.get("SHA256")
+                        and own_meta["SHA256"] != digest
+                    ):
+                        report["mismatch"].append(block["raw"])
+
+                out_encoding = "utf-8"
+                if restore_encoding and meta.get("ENC"):
+                    candidate = meta["ENC"]
+                    try:
+                        codecs.lookup(candidate)
+                        out_encoding = candidate
+                    except LookupError:
+                        _warn(
+                            f"Unknown encoding {candidate} for {block['norm']}; using UTF-8",
+                            warning_callback,
+                        )
+                try:
+                    encoded = buffer_text.encode(out_encoding)
+                except (UnicodeEncodeError, LookupError) as exc:
+                    _warn(
+                        f"Could not encode {block['norm']} as {out_encoding}; "
+                        f"using UTF-8: {exc}",
+                        warning_callback,
                     )
-                    current_block["last_ended"] = payload.endswith(("\n", "\r"))
-        if current_block is not None:
-            report["structural"].append(
-                f"Unclosed block at EOF: {current_block['raw']} "
-                f"(started line {current_block['line_number']})"
-            )
-            current_block = None
-    finally:
-        if current_block is not None:
-            # Incomplete block on cancellation/error: discard only.
-            current_block = None
+                    encoded = buffer_text.encode("utf-8")
+                exact_hash = hashlib.sha256(encoded).hexdigest()
+
+                if verify:
+                    continue
+
+                target_path = block["target_path"]
+                if target_path is None:
+                    continue
+                if (
+                    only_changed
+                    and target_path.is_file()
+                    and _hash_file_bytes(target_path) == exact_hash
+                ):
+                    report["skipped"].append(block["raw"])
+                    continue
+                try:
+                    write_block_file(target_path, encoded)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    _warn(
+                        f"Error creating file {target_path}: {exc}",
+                        warning_callback,
+                    )
+                    report["structural"].append(f"Error writing {block['raw']}: {exc}")
+                    continue
+                files_written += 1
+                report["written"].append(block["raw"])
+                continue
+
+            if START_ERROR_SPLIT.match(stripped):
+                error_match = START_ERROR_SPLIT.match(stripped)
+                if error_match:
+                    error_raw = error_match.group(2)
+                    error_norm = _normalize_index_path(error_raw)
+                    if current_block is not None and (
+                        current_block["content_lines"] > 0
+                        or current_block["norm"] != error_norm
+                    ):
+                        report["structural"].append(
+                            f"Unclosed block before ERROR at line {line_number}: "
+                            f"{current_block['raw']} "
+                            f"(started line {current_block['line_number']})"
+                        )
+                    current_block = None
+                    seen.add(error_norm)
+                    report["error_entries"].append(error_raw)
+                else:
+                    current_block = None
+                skip_error_block = True
+                continue
+
+            if ERROR_MSG_SPLIT.match(stripped):
+                continue
+
+            del_match = DELETE_FILE_SPLIT.match(stripped)
+            if del_match:
+                raw_delete = del_match.group(2)
+                if current_block is not None:
+                    report["structural"].append(
+                        f"DELETE inside open block at line {line_number}: {raw_delete}"
+                    )
+                    continue
+                target_path = _resolve_split_path(
+                    output_dir,
+                    raw_delete,
+                    warning_callback=warning_callback,
+                    reject_symlinks=True,
+                )
+                if target_path is None:
+                    report["structural"].append(
+                        f"Unsafe delete path rejected at line {line_number}: {raw_delete}"
+                    )
+                    continue
+                if not allow_delete:
+                    _warn(
+                        f"Deletion requested but not allowed (ignored): {raw_delete}",
+                        warning_callback,
+                    )
+                    continue
+                try:
+                    exists = target_path.exists() or target_path.is_symlink()
+                except OSError:
+                    exists = False
+                if not exists:
+                    report["delete_missing"].append(raw_delete)
+                    continue
+                try:
+                    mode = os.lstat(target_path).st_mode
+                except OSError as exc:
+                    report["structural"].append(
+                        f"Could not inspect delete target {raw_delete}: {exc}"
+                    )
+                    continue
+                if not stat.S_ISREG(mode):
+                    _warn(
+                        f"Refusing to delete non-regular file: {raw_delete}",
+                        warning_callback,
+                    )
+                    report["structural"].append(
+                        f"Refused to delete non-regular file: {raw_delete}"
+                    )
+                    continue
+                if verify:
+                    report["deleted"].append(raw_delete)
+                else:
+                    try:
+                        target_path.unlink()
+                        report["deleted"].append(raw_delete)
+                    except OSError as exc:
+                        _warn(
+                            f"Could not delete {target_path}: {exc}",
+                            warning_callback,
+                        )
+                        report["structural"].append(
+                            f"Could not delete {raw_delete}: {exc}"
+                        )
+                continue
+
+            if current_block is not None:
+                payload_line = gutter_line
+                if numbering_enabled and gutter_line != line:
+                    current_block["gutter_matched"] += 1
+                payload = _strip_escape_prefix(payload_line)
+                normalized = payload.replace("\r\n", "\n").replace("\r", "\n")
+                current_block["text_hash"].update(normalized.encode("utf-8"))
+                current_block["content_lines"] += 1
+                out_payload = payload
+                if restore_eol and current_block["meta"].get("EOL") in {
+                    "crlf",
+                    "lf",
+                    "cr",
+                }:
+                    out_payload = convert_eol(payload, current_block["meta"]["EOL"])
+                current_block["buffer"].append(out_payload)
+                current_block["wrote_any"] = current_block["wrote_any"] or bool(payload)
+                current_block["last_ended"] = payload.endswith(("\n", "\r"))
+    if current_block is not None:
+        report["structural"].append(
+            f"Unclosed block at EOF: {current_block['raw']} "
+            f"(started line {current_block['line_number']})"
+        )
+        current_block = None
 
     for path in recon_index:
         if path not in seen:
@@ -2186,7 +2200,7 @@ def _pick_font_family(root: tk.Tk) -> str:
     return "Helvetica"
 
 
-def configure_styles(root: tk.Tk) -> None:
+def _configure_styles(root: tk.Tk) -> None:
     """Applies the application colour palette and ttk styles."""
     style = ttk.Style(root)
     if "clam" in style.theme_names():
@@ -2292,7 +2306,7 @@ def configure_styles(root: tk.Tk) -> None:
     style.configure(
         "Accent.TButton",
         background=COLORS["primary"],
-        foreground="#FFFFFF",
+        foreground=COLORS["on_primary"],
         bordercolor=COLORS["primary"],
         padding=(12, 8),
         font=base,
@@ -2304,12 +2318,12 @@ def configure_styles(root: tk.Tk) -> None:
             ("pressed", COLORS["primary_active"]),
             ("disabled", COLORS["disabled"]),
         ],
-        foreground=[("disabled", "#FFFFFF")],
+        foreground=[("disabled", COLORS["on_primary"])],
     )
     style.configure(
         "Danger.TButton",
         background=COLORS["danger"],
-        foreground="#FFFFFF",
+        foreground=COLORS["on_primary"],
         bordercolor=COLORS["danger"],
         padding=(12, 8),
         font=base,
@@ -2317,7 +2331,7 @@ def configure_styles(root: tk.Tk) -> None:
     style.map(
         "Danger.TButton",
         background=[("active", COLORS["warning"]), ("disabled", COLORS["disabled"])],
-        foreground=[("disabled", "#FFFFFF")],
+        foreground=[("disabled", COLORS["on_primary"])],
     )
     style.configure(
         "TCheckbutton",
@@ -2407,7 +2421,7 @@ def configure_styles(root: tk.Tk) -> None:
     style.map(
         "Treeview",
         background=[("selected", COLORS["primary"])],
-        foreground=[("selected", "#FFFFFF")],
+        foreground=[("selected", COLORS["on_primary"])],
     )
     style.configure(
         "Treeview.Heading",
@@ -2475,19 +2489,14 @@ def _estimate_text_lines(text: str, width: int) -> int:
     return max(wrapped, 2)
 
 
-def get_font_style() -> tuple:
-    """Returns consistent font styling based on operating system.
-
-    Returns:
-        tuple: (font_family, font_size, font_style)
-    """
+def _get_font_style() -> tuple[str, int]:
+    """Returns the preferred UI font family and size for the platform."""
     font_family = "Segoe UI" if os.name == "nt" else "Helvetica"
     font_size = 9 if os.name == "nt" else 10
-    font_style = (font_family, font_size)
-    return font_family, font_size, font_style
+    return font_family, font_size
 
 
-def center_dialog(parent: tk.Widget, dialog: tk.Toplevel) -> None:
+def _center_dialog(parent: tk.Widget, dialog: tk.Toplevel) -> None:
     """Centers a dialog relative to its parent window.
 
     Args:
@@ -2501,37 +2510,16 @@ def center_dialog(parent: tk.Widget, dialog: tk.Toplevel) -> None:
         dialog.geometry(f"+{x}+{y}")
 
 
-def create_styled_button(
-    parent: tk.Widget,
-    text: str,
-    command: Callable,
-    width: int | None = None,
-    **kwargs,
-) -> ChamferButton:
-    """Creates a consistently styled chamfer button.
-
-    Args:
-        parent: Parent widget.
-        text: Button text.
-        command: Button command function.
-        width: Unused (kept for compatibility; ChamferButton uses fixed sizing).
-        **kwargs: Additional ChamferButton arguments.
-
-    Returns:
-        ChamferButton: Configured button widget.
-    """
-    return ChamferButton(
-        parent, text=text, command=command, width=BUTTON_WIDTH, cursor="hand2", **kwargs
-    )
-
-
-def _set_button_enabled(widget: ttk.Widget, enabled: bool) -> None:
+def _set_button_enabled(
+    widget: ttk.Widget | GButton | GRadioButton,
+    enabled: bool,
+) -> None:
     """Enables or disables a button-like widget and updates its cursor."""
     widget.state(["!disabled"] if enabled else ["disabled"])
     widget.configure(cursor="hand2" if enabled else "")
 
 
-def get_checkbox_char(is_checked: bool) -> str:
+def _get_checkbox_char(is_checked: bool) -> str:
     """Returns the appropriate checkbox character.
 
     Args:
@@ -2554,11 +2542,11 @@ if tk is not None:
             cut=10,
             width=110,
             height=36,
-            fill="#2563EB",
-            hover="#1D4ED8",
-            pressed="#1E40AF",
-            fg="#FFFFFF",
-            bg="#F4F6FA",
+            fill=COLORS["primary"],
+            hover=COLORS["primary_hover"],
+            pressed=COLORS["primary_active"],
+            fg=COLORS["on_primary"],
+            bg=COLORS["canvas"],
             font=("Segoe UI", 10),
         ):
             super().__init__(
@@ -2602,17 +2590,19 @@ if tk is not None:
             r, b, c = w - 1, h - 1, self.cut
             self.coords(self.shape, c, 0, r, 0, r, b - c, r - c, b, 0, b, 0, c)
             if not self.enabled:
-                color = "#94A3B8"
+                color = COLORS["disabled"]
             elif self.down and self.inside:
                 color = self.colors["pressed"]
             elif self.inside:
                 color = self.colors["hover"]
             else:
                 color = self.colors["normal"]
-            outline = "#0F172A" if self.focused else color
+            outline = COLORS["text"] if self.focused else color
             self.itemconfigure(self.shape, fill=color, outline=outline)
             self.coords(self.label, w / 2, h / 2)
-            self.itemconfigure(self.label, fill=self.fg if self.enabled else "#FFFFFF")
+            self.itemconfigure(
+                self.label, fill=self.fg if self.enabled else COLORS["on_primary"]
+            )
 
         def _release(self, event):
             clicked = self.down and self.inside
@@ -2664,10 +2654,23 @@ if tk is not None:
                     COLORS["primary"],
                     COLORS["primary_hover"],
                     COLORS["primary_active"],
-                    "#FFFFFF",
+                    COLORS["on_primary"],
                 ),
-                "Danger.TButton": ("#FEE2E2", "#FECACA", "#FCA5A5", COLORS["danger"]),
-            }.get(style, ("#E2E8F0", "#CBD5E1", "#B6C2D2", COLORS["text"]))
+                "Danger.TButton": (
+                    COLORS["danger_soft"],
+                    COLORS["danger_soft_hover"],
+                    COLORS["danger_soft_pressed"],
+                    COLORS["danger"],
+                ),
+            }.get(
+                style,
+                (
+                    COLORS["button_idle"],
+                    COLORS["button_idle_hover"],
+                    COLORS["button_idle_pressed"],
+                    COLORS["text"],
+                ),
+            )
             on_card = str(parent.cget("style")).startswith("Surface")
             super().__init__(
                 parent,
@@ -2810,7 +2813,7 @@ class GMessageBox:
         # Use text characters for shapes to ensure antialiasing on all platforms
         # Circle: ● (U+25CF), Triangle: ▲ (U+25B2)
 
-        font_family, _, _ = get_font_style()
+        font_family, _ = _get_font_style()
 
         if icon == "information":
             # Blue circle with 'i'
@@ -2818,7 +2821,11 @@ class GMessageBox:
                 28, 28, text="●", fill=COLORS["primary"], font=(font_family, 72)
             )
             canvas.create_text(
-                28, 28, text="i", fill="white", font=(font_family, 22, "bold")
+                28,
+                28,
+                text="i",
+                fill=COLORS["on_primary"],
+                font=(font_family, 22, "bold"),
             )
         elif icon == "warning":
             # Amber triangle with '!'
@@ -2826,7 +2833,11 @@ class GMessageBox:
                 28, 28, text="▲", fill=COLORS["warning"], font=(font_family, 64)
             )
             canvas.create_text(
-                28, 30, text="!", fill="white", font=(font_family, 22, "bold")
+                28,
+                30,
+                text="!",
+                fill=COLORS["on_primary"],
+                font=(font_family, 22, "bold"),
             )
         elif icon == "error":
             # Red circle with 'X'
@@ -2834,7 +2845,11 @@ class GMessageBox:
                 28, 28, text="●", fill=COLORS["danger"], font=(font_family, 72)
             )
             canvas.create_text(
-                28, 28, text="X", fill="white", font=(font_family, 20, "bold")
+                28,
+                28,
+                text="X",
+                fill=COLORS["on_primary"],
+                font=(font_family, 20, "bold"),
             )
         elif icon == "question":
             # Blue circle with '?'
@@ -2842,7 +2857,11 @@ class GMessageBox:
                 28, 28, text="●", fill=COLORS["primary"], font=(font_family, 72)
             )
             canvas.create_text(
-                28, 28, text="?", fill="white", font=(font_family, 22, "bold")
+                28,
+                28,
+                text="?",
+                fill=COLORS["on_primary"],
+                font=(font_family, 22, "bold"),
             )
 
     @staticmethod
@@ -2876,7 +2895,8 @@ class GMessageBox:
         dialog.resizable(True, True)
 
         # Use consistent font styling
-        font_family, font_size, font_style = get_font_style()
+        font_family, font_size = _get_font_style()
+        font_style = (font_family, font_size)
         if monospace:
             try:
                 fixed = tkfont.nametofont("TkFixedFont")
@@ -3068,7 +3088,7 @@ class GMessageBox:
                 pady=0,
                 bg=bg_color,
                 selectbackground=COLORS["primary"],
-                selectforeground="#FFFFFF",
+                selectforeground=COLORS["on_primary"],
                 inactiveselectbackground=bg_color,
                 highlightthickness=0,
                 exportselection=False,
@@ -3124,7 +3144,7 @@ class GMessageBox:
         # Set minimum size to the layout-computed size, then center.
         dialog.update_idletasks()
         dialog.minsize(dialog.winfo_reqwidth(), dialog.winfo_reqheight())
-        center_dialog(root, dialog)
+        _center_dialog(root, dialog)
 
         dialog.wait_window()
         return result
@@ -3260,7 +3280,7 @@ def select_files(
     return filedialog.askopenfilenames(title=title, filetypes=filetypes, parent=parent)
 
 
-def save_file_dialog(
+def select_save_file(
     title: str = "Save File",
     filetypes: list[tuple[str, str]] | None = None,
     parent: tk.Misc | None = None,
@@ -3330,13 +3350,23 @@ def _create_rule_input_dialog(
     btn_container = ttk.Frame(button_frame, style="Surface.TFrame")
     btn_container.pack(anchor=tk.CENTER)
 
-    create_styled_button(btn_container, "Apply", on_apply).pack(side=tk.LEFT, padx=5)
-    create_styled_button(btn_container, "Cancel", input_dialog.destroy).pack(
-        side=tk.LEFT, padx=5
-    )
+    ChamferButton(
+        btn_container,
+        text="Apply",
+        command=on_apply,
+        cursor="hand2",
+        width=BUTTON_WIDTH,
+    ).pack(side=tk.LEFT, padx=5)
+    ChamferButton(
+        btn_container,
+        text="Cancel",
+        command=input_dialog.destroy,
+        cursor="hand2",
+        width=BUTTON_WIDTH,
+    ).pack(side=tk.LEFT, padx=5)
 
     input_dialog.update_idletasks()
-    center_dialog(parent, input_dialog)
+    _center_dialog(parent, input_dialog)
     input_dialog.wait_window()
     return result
 
@@ -3351,7 +3381,7 @@ class BundlerGUI:
     def __init__(self, root: tk.Tk, config: dict) -> None:
         self.root = root
         self.config = config
-        configure_styles(root)
+        _configure_styles(root)
         self.root.title("Source Code Bundler")
         self._apply_initial_geometry()
 
@@ -3384,9 +3414,7 @@ class BundlerGUI:
         self.source_files_mode = tk.BooleanVar(
             value=config.get("source_files_mode", False)
         )
-        self.filter_rules = _dedupe_filter_rules(
-            [f.copy() for f in config.get("filters", [])]
-        )
+        self.filter_rules = _copy_filter_rules(config.get("filters", []))
         self.bundle_options = _load_bundle_options(config.get("bundle_options"))
         self.allow_delete = tk.BooleanVar(value=bool(config.get("allow_delete", False)))
         self.only_changed = tk.BooleanVar(value=bool(config.get("only_changed", False)))
@@ -3413,7 +3441,7 @@ class BundlerGUI:
 
         self.operation_running = False
         self.worker_thread: threading.Thread | None = None
-        self.progress_queue: Queue = Queue()
+        self.progress_queue: Queue[tuple] = Queue()
         self.cancel_event = threading.Event()
         self._operation_source = ""
 
@@ -3481,7 +3509,7 @@ class BundlerGUI:
         mode_card.columnconfigure(0, weight=1)
 
         mode_row = ttk.Frame(mode_card, style="Surface.TFrame")
-        mode_row.grid(row=1, column=0, sticky="w")
+        mode_row.grid(row=0, column=0, sticky="w")
         self.mode_buttons = []
         for value, label in (
             ("merge", "Merge"),
@@ -3499,7 +3527,7 @@ class BundlerGUI:
             self.mode_buttons.append(mode_button)
 
         options_row = ttk.Frame(mode_card, style="Surface.TFrame")
-        options_row.grid(row=2, column=0, sticky="w", pady=(10, 0))
+        options_row.grid(row=1, column=0, sticky="w", pady=(10, 0))
         self.source_files_check = ttk.Checkbutton(
             options_row,
             text="Source Files Mode",
@@ -3515,7 +3543,7 @@ class BundlerGUI:
         self.overwrite_check.pack(side=tk.LEFT)
 
         self.split_options_row = ttk.Frame(mode_card, style="Surface.TFrame")
-        self.split_options_row.grid(row=3, column=0, sticky="w", pady=(8, 0))
+        self.split_options_row.grid(row=2, column=0, sticky="w", pady=(8, 0))
         self.split_option_widgets = []
         split_flags = (
             ("Only changed", self.only_changed),
@@ -4054,7 +4082,7 @@ class BundlerGUI:
             *self.mode_buttons,
         ]
         for widget in widgets:
-            if isinstance(widget, (ChamferButton, ttk.Radiobutton)):
+            if isinstance(widget, (ChamferButton, GRadioButton)):
                 _set_button_enabled(widget, enabled)
             else:
                 widget.state(["!disabled"] if enabled else ["disabled"])
@@ -4099,7 +4127,7 @@ class BundlerGUI:
             )
             selected = select_directory(title, parent=self.root)
         else:
-            selected = save_file_dialog(
+            selected = select_save_file(
                 "Save Bundled Output", self._filetypes, parent=self.root
             )
         if selected:
@@ -4116,7 +4144,7 @@ class BundlerGUI:
         src = self.source_var.get().strip()
         dst = self.dest_var.get().strip()
         current_overwrite = self.overwrite_mode.get()
-        current_filters = [f.copy() for f in self.filter_rules]
+        current_filters = _copy_filter_rules(self.filter_rules)
         source_files = list(self.mode_state["merge"]["source_files"])
         active_extensions = [
             ext for ext, var in self.extension_vars.items() if var.get()
@@ -4457,9 +4485,7 @@ class BundlerGUI:
                 )
 
         if "filters" in project_config:
-            self.filter_rules = _dedupe_filter_rules(
-                [f.copy() for f in project_config["filters"]]
-            )
+            self.filter_rules = _copy_filter_rules(project_config["filters"])
 
         if "overwrite_mode" in project_config:
             self.overwrite_mode.set(bool(project_config["overwrite_mode"]))
@@ -4574,7 +4600,7 @@ class BundlerGUI:
                 "extensions": {
                     ext: var.get() for ext, var in self.extension_vars.items()
                 },
-                "filters": [f.copy() for f in self.filter_rules],
+                "filters": _copy_filter_rules(self.filter_rules),
                 "overwrite_mode": self.overwrite_mode.get(),
                 "merge_source_history": list(self.merge_source_history),
                 "merge_dest_history": list(self.merge_dest_history),
@@ -4656,7 +4682,7 @@ class BundlerGUI:
         config["restore_encoding"] = self.restore_encoding.get()
         config["force_readonly"] = self.force_readonly.get()
         config["against_bundle"] = self.against_bundle_var.get()
-        config["filters"] = [f.copy() for f in self.filter_rules]
+        config["filters"] = _copy_filter_rules(self.filter_rules)
         config["recent_projects"] = list(self.recent_projects)
         save_config(config)
         self.root.destroy()
@@ -4679,9 +4705,7 @@ class OptionsDialog(_ToplevelBase):
             ext: tk.BooleanVar(master=self, value=parent.extension_vars[ext].get())
             for ext in DEFAULT_EXTENSIONS
         }
-        self.local_filter_rules = _dedupe_filter_rules(
-            [f.copy() for f in parent.filter_rules]
-        )
+        self.local_filter_rules = _copy_filter_rules(parent.filter_rules)
         self.local_filter_rules.sort(key=lambda x: x.get("rule", "").lower())
         self.local_options = replace(parent.bundle_options)
         self.local_profile_var = tk.StringVar(
@@ -4715,7 +4739,7 @@ class OptionsDialog(_ToplevelBase):
         self.refresh_filter_tree()
         self.update_llm_controls()
         self.grab_set()
-        center_dialog(parent.root, self)
+        _center_dialog(parent.root, self)
         self.protocol("WM_DELETE_WINDOW", self.cancel)
 
     def build_ui(self) -> None:
@@ -4948,13 +4972,13 @@ class OptionsDialog(_ToplevelBase):
     # Filter helpers ----------------------------------------------------
 
     def refresh_filter_tree(self, select_index: int | None = None) -> None:
-        self.local_filter_rules[:] = _dedupe_filter_rules(self.local_filter_rules)
+        self.local_filter_rules[:] = _copy_filter_rules(self.local_filter_rules)
         self.local_filter_rules.sort(key=lambda x: x.get("rule", "").lower())
         for item in self.filter_tree.get_children():
             self.filter_tree.delete(item)
         for rule in self.local_filter_rules:
             active = bool(rule.get("active", True))
-            values = (get_checkbox_char(active), rule["rule"])
+            values = (_get_checkbox_char(active), rule["rule"])
             tags = () if active else ("inactive",)
             self.filter_tree.insert("", "end", values=values, tags=tags)
         if select_index is not None:
@@ -5114,7 +5138,7 @@ class OptionsDialog(_ToplevelBase):
     def apply(self) -> None:
         for ext in DEFAULT_EXTENSIONS:
             self.parent.extension_vars[ext].set(self.local_extension_vars[ext].get())
-        self.parent.filter_rules = [rule.copy() for rule in self.local_filter_rules]
+        self.parent.filter_rules = _copy_filter_rules(self.local_filter_rules)
         profile = self.local_profile_var.get()
         if profile not in ("edit", "read"):
             profile = "edit"
@@ -5161,22 +5185,6 @@ class OptionsDialog(_ToplevelBase):
 
 # ==============================================================================
 # Execution Modes
-
-
-_REPORT_KEYS = (
-    "changed",
-    "identical",
-    "new",
-    "omitted",
-    "written",
-    "skipped",
-    "deleted",
-    "delete_missing",
-    "structural",
-    "filtered",
-    "error_entries",
-    "mismatch",
-)
 
 
 def _format_report_lines(
@@ -5458,8 +5466,8 @@ def run_cli() -> int:
         info(f"Merging files from '{source}' to '{output}'...")
         try:
             options = _parse_bundle_options(args)
+            extensions = _normalize_extensions(args.extensions)
             if args.source_files:
-                extensions = _normalize_extensions(args.extensions)
                 result = merge_source_files(
                     source.split(";"),
                     output,
@@ -5469,7 +5477,6 @@ def run_cli() -> int:
                     options=options,
                 )
             else:
-                extensions = _normalize_extensions(args.extensions)
                 if extensions is None:
                     extensions = list(DEFAULT_EXTENSIONS)
                 result = merge_source_folder(
