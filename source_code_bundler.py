@@ -154,7 +154,6 @@ COMMENT_STYLES = {
     ".html": ("<!--", " -->"),
     ".xml": ("<!--", " -->"),
 }
-COMMENT_SYNTAX = {k: v[0] for k, v in COMMENT_STYLES.items()}
 
 SEPARATOR_MARKER = "[[ SCB ]]"
 CONTENT_ESCAPE_MARKER = "[[ SCB-ESCAPE ]]"
@@ -247,8 +246,8 @@ def _build_header_lines(
         "",
         "RESTORE:",
         "  python source_code_bundler.py --split <bundle> <output_dir>",
-        "  python source_code_bundler.py --split <edits> <out> --against <original> --overwrite --only-changed --allow-delete",
-        "  python source_code_bundler.py --split <edits> <out> --against <original> --verify",
+        "  python source_code_bundler.py --split <partial_bundle> <out> --against <original> --overwrite --only-changed --allow-delete",
+        "  python source_code_bundler.py --split <partial_bundle> <out> --against <original> --verify",
         "=" * 78,
     ]
 
@@ -385,6 +384,10 @@ class _PreparedEntry:
     elided: bool = False
     mapped: bool = False
 
+
+
+ProgressCallback = Callable[[int, int], None]
+WarningCallback = Callable[[str], None]
 
 def _warn(message: str, warning_callback: WarningCallback | None = None) -> None:
     """Reports a warning to a callback or stdout."""
@@ -1170,10 +1173,6 @@ def _read_header_meta(bundle_path: str) -> dict[str, str]:
 
 # ==============================================================================
 # Core Logic Functions
-
-
-ProgressCallback = Callable[[int, int], None]
-WarningCallback = Callable[[str], None]
 
 
 def _prepare_entries(
@@ -2092,7 +2091,6 @@ def split_source_code(
 def apply_patch(
     patch_file: str,
     target_dir: str,
-    progress_callback: ProgressCallback | None = None,
     strip: int = 0,
     cancel_check: Callable[[], bool] | None = None,
 ) -> OperationResult:
@@ -2101,7 +2099,6 @@ def apply_patch(
     Args:
         patch_file: Path to the patch file.
         target_dir: Directory to apply the patch in.
-        progress_callback: Optional callback for progress updates.
         strip: Number of leading path components to strip (-p<strip>).
         cancel_check: Optional callback returning True to abort the operation.
 
@@ -2165,8 +2162,6 @@ def apply_patch(
             if proc.returncode != 0:
                 raise RuntimeError(f"Patch failed:\n{stderr}\n{stdout}")
 
-    if progress_callback:
-        progress_callback(100, 100)
     return OperationResult(mode="patch", output_path=str(target_dir), files_processed=1)
 
 
@@ -2512,24 +2507,21 @@ def create_styled_button(
     command: Callable,
     width: int | None = None,
     **kwargs,
-) -> ttk.Button:
-    """Creates a consistently styled button.
+) -> ChamferButton:
+    """Creates a consistently styled chamfer button.
 
     Args:
         parent: Parent widget.
         text: Button text.
         command: Button command function.
-        width: Button width (defaults to BUTTON_WIDTH).
-        **kwargs: Additional ttk.Button arguments.
+        width: Unused (kept for compatibility; ChamferButton uses fixed sizing).
+        **kwargs: Additional ChamferButton arguments.
 
     Returns:
-        ttk.Button: Configured button widget.
+        ChamferButton: Configured button widget.
     """
-    if width is None:
-        width = BUTTON_WIDTH
-
     return ChamferButton(
-        parent, text=text, command=command, width=width, cursor="hand2", **kwargs
+        parent, text=text, command=command, width=BUTTON_WIDTH, cursor="hand2", **kwargs
     )
 
 
@@ -4218,7 +4210,6 @@ class BundlerGUI:
                     result = apply_patch(
                         src,
                         dst,
-                        progress_callback=progress_callback,
                         cancel_check=cancel_check,
                     )
                 elif source_files_mode:
@@ -4616,7 +4607,7 @@ class BundlerGUI:
         GMessageBox.showinfo(
             "About",
             f"Source Code Bundler\nVersion {VERSION}\n\n"
-            "Merge and split source code bundles.",
+            "Merge, split, and patch source code bundles.",
             parent=self.root,
         )
 
