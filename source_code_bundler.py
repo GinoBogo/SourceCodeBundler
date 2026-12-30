@@ -3284,6 +3284,7 @@ def select_save_file(
     title: str = "Save File",
     filetypes: list[tuple[str, str]] | None = None,
     parent: tk.Misc | None = None,
+    defaultextension: str = "",
 ) -> str:
     """Opens a save file dialog.
 
@@ -3291,11 +3292,17 @@ def select_save_file(
         title: Dialog window title.
         filetypes: List of file type tuples [(description, pattern)].
         parent: Optional parent window.
+        defaultextension: Default extension appended by the dialog when missing.
 
     Returns:
         str: Selected save path or empty string if canceled.
     """
-    return filedialog.asksaveasfilename(title=title, filetypes=filetypes, parent=parent)
+    return filedialog.asksaveasfilename(
+        title=title,
+        filetypes=filetypes,
+        parent=parent,
+        defaultextension=defaultextension,
+    )
 
 
 def _create_rule_input_dialog(
@@ -3449,9 +3456,10 @@ class BundlerGUI:
             str(path) for path in config.get("recent_projects", [])[:10]
         ]
         self.recent_menu: tk.Menu | None = None
-        self._filetypes = [
-            (f"{ext} files", f"*{ext}") for ext in DEFAULT_EXTENSIONS
-        ] + [("Text files", "*.txt"), ("All files", "*.*")]
+        raw_last_ext = str(config.get("last_file_extension", "")).strip().lower()
+        if raw_last_ext and not raw_last_ext.startswith("."):
+            raw_last_ext = f".{raw_last_ext}"
+        self.last_file_extension = raw_last_ext
 
         self.build_ui()
         self.build_menu()
@@ -3937,10 +3945,11 @@ class BundlerGUI:
 
     def add_source_files(self) -> None:
         selected = select_files(
-            "Select Source Files", self._filetypes, parent=self.root
+            "Select Source Files", self._build_filetypes(), parent=self.root
         )
         if not selected:
             return
+        self._remember_file_extension(selected[0])
         files = self.mode_state["merge"]["source_files"]
         existing = set(files)
         for path in selected:
@@ -4095,6 +4104,35 @@ class BundlerGUI:
     # ------------------------------------------------------------------
     # File selectors
 
+    def _remember_file_extension(self, path: str) -> None:
+        """Stores the last used file extension for file dialog defaults."""
+        suffix = Path(path).suffix.lower()
+        if suffix:
+            self.last_file_extension = suffix
+
+    def _build_filetypes(self) -> list[tuple[str, str]]:
+        """Builds file dialog filters, preferring the last used extension."""
+        enabled = [ext for ext, var in self.extension_vars.items() if var.get()]
+        extensions = enabled or list(DEFAULT_EXTENSIONS)
+        ordered: list[str] = []
+        if self.last_file_extension:
+            ordered.append(self.last_file_extension)
+        ordered.extend(ext for ext in extensions if ext not in ordered)
+
+        patterns = " ".join(f"*{ext}" for ext in ordered)
+        filetypes: list[tuple[str, str]] = []
+        if self.last_file_extension:
+            ext = self.last_file_extension
+            filetypes.append((f"{ext.lstrip('.').upper()} files (*{ext})", f"*{ext}"))
+        filetypes.append(("Supported files", patterns))
+        for ext in ordered:
+            label = f"{ext.lstrip('.').upper()} files (*{ext})"
+            entry = (label, f"*{ext}")
+            if entry not in filetypes:
+                filetypes.append(entry)
+        filetypes.append(("All files", "*.*"))
+        return filetypes
+
     def select_source(self) -> None:
         if self.current_mode == "patch":
             selected = select_file(
@@ -4104,18 +4142,21 @@ class BundlerGUI:
             )
         elif self.current_mode == "split":
             selected = select_file(
-                "Select Bundled Source File", self._filetypes, parent=self.root
+                "Select Bundled Source File", self._build_filetypes(), parent=self.root
             )
         else:
             selected = select_directory("Select Source Directory", parent=self.root)
         if selected:
+            if self.current_mode == "split":
+                self._remember_file_extension(selected)
             self.source_var.set(selected)
 
     def select_against_bundle(self) -> None:
         selected = select_file(
-            "Select Original Bundle", self._filetypes, parent=self.root
+            "Select Original Bundle", self._build_filetypes(), parent=self.root
         )
         if selected:
+            self._remember_file_extension(selected)
             self.against_bundle_var.set(selected)
 
     def select_destination(self) -> None:
@@ -4128,9 +4169,14 @@ class BundlerGUI:
             selected = select_directory(title, parent=self.root)
         else:
             selected = select_save_file(
-                "Save Bundled Output", self._filetypes, parent=self.root
+                "Save Bundled Output",
+                self._build_filetypes(),
+                parent=self.root,
+                defaultextension=self.last_file_extension,
             )
         if selected:
+            if self.current_mode == "merge":
+                self._remember_file_extension(selected)
             self.dest_var.set(selected)
 
     # ------------------------------------------------------------------
@@ -4683,6 +4729,7 @@ class BundlerGUI:
         config["force_readonly"] = self.force_readonly.get()
         config["against_bundle"] = self.against_bundle_var.get()
         config["filters"] = _copy_filter_rules(self.filter_rules)
+        config["last_file_extension"] = self.last_file_extension
         config["recent_projects"] = list(self.recent_projects)
         save_config(config)
         self.root.destroy()
