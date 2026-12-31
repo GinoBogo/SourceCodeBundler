@@ -172,6 +172,7 @@ python source_code_bundler.py --patch changes.patch /path/to/target --strip 2
 - `--help` includes usage examples.
 - The CLI returns exit code `0` on success and `1` on operation failures; argparse usage errors exit `2`.
 - `--strip` controls the `patch -p` value for patch mode (default `0`).
+- `--zip` writes merge output as a ZIP archive (or reads a ZIP archive during split); add `--password` (or set `SCB_ZIP_PASSWORD`) for optional password protection. Unencrypted ZIP support uses only the Python standard library; password protection requires system `zip`/`unzip`.
 
 ### Bundle Format (v2.1)
 

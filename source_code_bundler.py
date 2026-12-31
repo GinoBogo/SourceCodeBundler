@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import zipfile
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePosixPath
@@ -1681,7 +1682,7 @@ _REPORT_KEYS = (
 )
 
 
-def split_source_code(
+def _split_source_code_impl(
     source_file: str,
     output_dir: str,
     overwrite: bool = False,
@@ -2102,6 +2103,57 @@ def split_source_code(
     )
 
 
+def split_source_code(
+    source_file: str,
+    output_dir: str,
+    overwrite: bool = False,
+    filters: list[FilterRule] | None = None,
+    progress_callback: ProgressCallback | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    *,
+    warning_callback: WarningCallback | None = None,
+    against: str | None = None,
+    only_changed: bool = False,
+    verify: bool = False,
+    strict: bool = False,
+    allow_delete: bool = False,
+    restore_eol: bool = False,
+    restore_encoding: bool = False,
+    line_numbers: bool | None = None,
+    force: bool = False,
+    password: str | None = None,
+) -> OperationResult:
+    """Reconstructs files, transparently reading ZIP archives when needed."""
+    temp_dir = None
+    try:
+        effective_source = source_file
+        if is_zip_archive(source_file):
+            effective_source, temp_dir = extract_zip_bundle(
+                source_file, password=password
+            )
+        return _split_source_code_impl(
+            effective_source,
+            output_dir,
+            overwrite=overwrite,
+            filters=filters,
+            progress_callback=progress_callback,
+            cancel_check=cancel_check,
+            warning_callback=warning_callback,
+            against=against,
+            only_changed=only_changed,
+            verify=verify,
+            strict=strict,
+            allow_delete=allow_delete,
+            restore_eol=restore_eol,
+            restore_encoding=restore_encoding,
+            line_numbers=line_numbers,
+            force=force,
+        )
+    finally:
+        if temp_dir is not None:
+            temp_dir.cleanup()
+
+
 def apply_patch(
     patch_file: str,
     target_dir: str,
@@ -2177,6 +2229,191 @@ def apply_patch(
                 raise RuntimeError(f"Patch failed:\n{stderr}\n{stdout}")
 
     return OperationResult(mode="patch", output_path=str(target_dir), files_processed=1)
+
+
+# ==============================================================================
+# ZIP Bundle Helpers
+
+
+class ZipPasswordRequired(ValueError):
+    """Raised when an encrypted ZIP archive needs a password."""
+
+
+def is_zip_archive(path: str | Path) -> bool:
+    """Returns True when path is a ZIP archive by extension or signature."""
+    candidate = Path(path)
+    if not candidate.is_file():
+        return False
+    if candidate.suffix.lower() == ".zip":
+        return True
+    try:
+        with candidate.open("rb") as handle:
+            signature = handle.read(4)
+    except OSError:
+        return False
+    return signature in {b"PK\\x03\\x04", b"PK\\x05\\x06", b"PK\\x07\\x08"}
+
+
+def resolve_zip_password(cli_value: str | None = None) -> str | None:
+    """Resolves a ZIP password from CLI input or environment."""
+    if cli_value:
+        return cli_value
+    env_value = os.environ.get("SCB_ZIP_PASSWORD")
+    return env_value if env_value else None
+
+
+def _safe_zip_member_name(member: str) -> str:
+    """Returns a safe basename for an extracted ZIP member."""
+    name = Path(member).name
+    return name if name and name not in {".", ".."} else "bundle.txt"
+
+
+def _choose_zip_member(names: list[str], preferred: str | None = None) -> str:
+    """Chooses the bundle member from a ZIP archive."""
+    regular = [name for name in names if not name.endswith("/")]
+    if not regular:
+        raise ValueError("ZIP archive contains no files.")
+    if preferred and preferred in regular:
+        return preferred
+    if "bundle.txt" in regular:
+        return "bundle.txt"
+    if len(regular) == 1:
+        return regular[0]
+    raise ValueError(
+        "ZIP archive contains multiple files; expected bundle.txt or a single member."
+    )
+
+
+def create_zip_archive(
+    output_path: str | Path,
+    bundle_path: str | Path,
+    *,
+    member_name: str | None = None,
+    password: str | None = None,
+) -> None:
+    """Creates a ZIP archive containing bundle_path under member_name."""
+    output = Path(output_path)
+    source = Path(bundle_path)
+    if member_name is None:
+        member_name = source.name or "bundle.txt"
+    member_name = Path(member_name).name or "bundle.txt"
+    if password:
+        if shutil.which("zip") is None:
+            raise RuntimeError(
+                "The 'zip' command is required for password-protected ZIP archives."
+            )
+        staging_dir = Path(tempfile.mkdtemp(prefix="scb_zip_"))
+        try:
+            staged_file = staging_dir / member_name
+            staged_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, staged_file)
+            temp_zip = output.with_name(output.name + ".tmp")
+            if temp_zip.exists():
+                temp_zip.unlink()
+            command = ["zip", "-q", "-j"]
+            command.extend(["-P", password])
+            command.extend([str(temp_zip), str(staged_file)])
+            result = subprocess.run(
+                command, capture_output=True, text=True, check=False
+            )
+            if result.returncode != 0:
+                raise RuntimeError(
+                    "Failed to create password-protected ZIP archive: "
+                    + (result.stderr or result.stdout).strip()
+                )
+            os.replace(temp_zip, output)
+        finally:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            with contextlib.suppress(OSError):
+                temp_zip.unlink()
+    else:
+        temp_zip = output.with_name(output.name + ".tmp")
+        try:
+            with zipfile.ZipFile(temp_zip, "w", zipfile.ZIP_DEFLATED) as archive:
+                archive.write(source, arcname=member_name)
+            os.replace(temp_zip, output)
+        finally:
+            with contextlib.suppress(OSError):
+                temp_zip.unlink()
+
+
+def extract_zip_bundle(
+    zip_path: str | Path,
+    *,
+    password: str | None = None,
+    member_name: str | None = None,
+) -> tuple[str, tempfile.TemporaryDirectory]:
+    """Extracts a bundle from a ZIP archive into a temporary directory."""
+    archive_path = Path(zip_path)
+    temp_dir = tempfile.TemporaryDirectory(prefix="scb_unzip_")
+    try:
+        if password:
+            if shutil.which("unzip") is None:
+                raise RuntimeError(
+                    "The 'unzip' command is required to read password-protected ZIP archives."
+                )
+            list_result = subprocess.run(
+                ["unzip", "-Z1", str(archive_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if list_result.returncode != 0:
+                raise RuntimeError(
+                    "Failed to inspect ZIP archive: " + list_result.stderr.strip()
+                )
+            names = [line for line in list_result.stdout.splitlines() if line.strip()]
+            chosen = _choose_zip_member(names, member_name)
+            if (
+                any(part in {"..", ""} for part in Path(chosen).parts)
+                or Path(chosen).is_absolute()
+            ):
+                raise ValueError(f"Unsafe ZIP member path rejected: {chosen}")
+            extract_result = subprocess.run(
+                ["unzip", "-P", password, "-p", str(archive_path), chosen],
+                capture_output=True,
+                check=False,
+            )
+            if extract_result.returncode != 0:
+                raise ValueError(
+                    "Failed to extract ZIP archive (wrong password or corrupt archive): "
+                    + extract_result.stderr.decode("utf-8", "replace").strip()
+                )
+            data = extract_result.stdout
+        else:
+            with zipfile.ZipFile(archive_path) as archive:
+                names = archive.namelist()
+                chosen = _choose_zip_member(names, member_name)
+                if (
+                    any(part in {"..", ""} for part in Path(chosen).parts)
+                    or Path(chosen).is_absolute()
+                ):
+                    raise ValueError(f"Unsafe ZIP member path rejected: {chosen}")
+                info = archive.getinfo(chosen)
+                if info.flag_bits & 0x1:
+                    raise ZipPasswordRequired(
+                        "ZIP archive is encrypted; provide a password."
+                    )
+                data = archive.read(chosen)
+
+        output_name = _safe_zip_member_name(chosen)
+        output_path = Path(temp_dir.name) / output_name
+        output_path.write_bytes(data)
+        return str(output_path), temp_dir
+    except Exception:
+        temp_dir.cleanup()
+        raise
+
+
+def zip_requires_password(path: str | Path) -> bool:
+    """Best-effort check for encrypted ZIP members."""
+    if not is_zip_archive(path):
+        return False
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return any(info.flag_bits & 0x1 for info in archive.infolist())
+    except (zipfile.BadZipFile, NotImplementedError, RuntimeError, OSError):
+        return True
 
 
 # ==============================================================================
@@ -3440,6 +3677,8 @@ class BundlerGUI:
         self.against_bundle_var = tk.StringVar(
             value=str(config.get("against_bundle", ""))
         )
+        self.zip_output = tk.BooleanVar(value=bool(config.get("zip_output", False)))
+        self.zip_password_var = tk.StringVar(value="")
 
         self.source_var = tk.StringVar()
         self.dest_var = tk.StringVar()
@@ -3577,6 +3816,24 @@ class BundlerGUI:
                 pady=2,
             )
             self.split_option_widgets.append(widget)
+
+        self.zip_row = ttk.Frame(mode_card, style="Surface.TFrame")
+        self.zip_row.grid(row=3, column=0, sticky="w", pady=(8, 0))
+        self.zip_output_check = ttk.Checkbutton(
+            self.zip_row,
+            text="Zip output",
+            variable=self.zip_output,
+            command=self._update_zip_ui,
+        )
+        self.zip_output_check.pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(self.zip_row, text="Password:", style="Card.TLabel").pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        self.zip_password_entry = ttk.Entry(
+            self.zip_row, textvariable=self.zip_password_var, width=24, show="*"
+        )
+        self.zip_password_entry.pack(side=tk.LEFT)
+        self._update_zip_ui()
 
         paths_card = ttk.Frame(main, style="Card.TFrame", padding=12)
         paths_card.grid(row=2, column=0, sticky="nsew", pady=(0, 12))
@@ -3901,9 +4158,14 @@ class BundlerGUI:
             self.against_row.grid()
             self.against_entry["values"] = self.split_source_history
             self.split_options_row.grid()
+            self.zip_row.grid_remove()
         else:
             self.against_row.grid_remove()
             self.split_options_row.grid_remove()
+            if mode == "merge":
+                self.zip_row.grid()
+            else:
+                self.zip_row.grid_remove()
 
         if mode == "merge" and self.source_files_mode.get():
             self.source_row.grid_remove()
@@ -4067,6 +4329,13 @@ class BundlerGUI:
             f"{active_extensions} extensions · {active_filters} filters"
         )
 
+    def _update_zip_ui(self) -> None:
+        enabled = bool(self.zip_output.get())
+        state = ["!disabled"] if enabled else ["disabled"]
+        self.zip_password_entry.state(state)
+        if not enabled:
+            self.zip_password_var.set("")
+
     def _update_progress(self, current: int, total: int) -> None:
         if total > 0:
             percent = (current / total) * 100
@@ -4090,6 +4359,8 @@ class BundlerGUI:
             self.remove_files_button,
             self.clear_files_button,
             self.files_tree,
+            self.zip_output_check,
+            self.zip_password_entry,
             *self.split_option_widgets,
             *self.mode_buttons,
         ]
@@ -4208,6 +4479,38 @@ class BundlerGUI:
         current_restore_eol = self.restore_eol.get()
         current_restore_encoding = self.restore_encoding.get()
         current_force = self.force_readonly.get()
+        current_zip_output = bool(mode == "merge" and self.zip_output.get())
+        current_zip_password = (
+            self.zip_password_var.get().strip() if current_zip_output else None
+        )
+        if not current_zip_password:
+            current_zip_password = None
+        current_zip_member = (
+            Path(dst).stem
+            if (current_zip_output and dst.lower().endswith(".zip"))
+            else Path(dst).name
+        )
+
+        if (
+            mode == "split"
+            and is_zip_archive(src)
+            and zip_requires_password(src)
+            and not current_zip_password
+        ):
+            prompted = _create_rule_input_dialog(
+                self.root,
+                "ZIP Password",
+                "Enter password for the ZIP archive:",
+            )
+            if not prompted:
+                self._set_status("Operation cancelled.", "warning")
+                return
+            current_zip_password = prompted
+
+        if current_zip_output and not dst.lower().endswith(".zip"):
+            current_zip_member = Path(dst).name
+            dst = str(Path(dst).with_suffix(".zip"))
+            self.dest_var.set(dst)
 
         if (
             mode == "merge"
@@ -4282,6 +4585,7 @@ class BundlerGUI:
                         restore_eol=current_restore_eol,
                         restore_encoding=current_restore_encoding,
                         force=current_force,
+                        password=current_zip_password,
                     )
                 elif mode == "patch":
                     result = apply_patch(
@@ -4289,6 +4593,43 @@ class BundlerGUI:
                         dst,
                         cancel_check=cancel_check,
                     )
+                elif current_zip_output:
+                    bundle_tmp = dst + ".bundle.tmp"
+                    try:
+                        if source_files_mode:
+                            result = merge_source_files(
+                                source_files,
+                                bundle_tmp,
+                                extensions=None,
+                                filters=current_filters,
+                                progress_callback=progress_callback,
+                                cancel_check=cancel_check,
+                                skip_hidden=False,
+                                warning_callback=warning_callback,
+                                options=current_options,
+                            )
+                        else:
+                            result = merge_source_folder(
+                                src,
+                                bundle_tmp,
+                                extensions=active_extensions,
+                                filters=current_filters,
+                                progress_callback=progress_callback,
+                                cancel_check=cancel_check,
+                                skip_hidden=True,
+                                warning_callback=warning_callback,
+                                options=current_options,
+                            )
+                        create_zip_archive(
+                            dst,
+                            bundle_tmp,
+                            member_name=current_zip_member,
+                            password=current_zip_password,
+                        )
+                        result.output_path = dst
+                    finally:
+                        with contextlib.suppress(OSError):
+                            Path(bundle_tmp).unlink()
                 elif source_files_mode:
                     result = merge_source_files(
                         source_files,
@@ -4540,6 +4881,8 @@ class BundlerGUI:
             self.overwrite_mode.set(bool(project_config["overwrite_mode"]))
         if "source_files_mode" in project_config:
             self.source_files_mode.set(bool(project_config["source_files_mode"]))
+        if "zip_output" in project_config:
+            self.zip_output.set(bool(project_config["zip_output"]))
         if "source_files" in project_config and isinstance(
             project_config["source_files"], list
         ):
@@ -4645,6 +4988,7 @@ class BundlerGUI:
                 "source": self.source_var.get(),
                 "destination": self.dest_var.get(),
                 "source_files_mode": self.source_files_mode.get(),
+                "zip_output": self.zip_output.get(),
                 "source_files": list(self.mode_state["merge"]["source_files"]),
                 "extensions": {
                     ext: var.get() for ext, var in self.extension_vars.items()
@@ -4716,6 +5060,7 @@ class BundlerGUI:
         }
         config["overwrite_mode"] = self.overwrite_mode.get()
         config["source_files_mode"] = self.source_files_mode.get()
+        config["zip_output"] = self.zip_output.get()
         config["merge_source_history"] = list(self.merge_source_history)
         config["merge_dest_history"] = list(self.merge_dest_history)
         config["split_source_history"] = list(self.split_source_history)
@@ -5265,7 +5610,9 @@ class OptionsDialog(_ToplevelBase):
             region = self.notebook.identify(event.x, event.y)
         except tk.TclError:
             region = ""
-        self.notebook.configure(cursor="hand2" if region in {"tab", "label", "padding", "focus"} else "")
+        self.notebook.configure(
+            cursor="hand2" if region in {"tab", "label", "padding", "focus"} else ""
+        )
 
     def apply(self) -> None:
         for ext in DEFAULT_EXTENSIONS:
@@ -5534,6 +5881,17 @@ def run_cli() -> int:
         help="Allow splitting read-only (editable: no) bundles",
     )
 
+    parser.add_argument(
+        "--zip",
+        action="store_true",
+        help="Write merge output as (or read split input from) a ZIP archive",
+    )
+    parser.add_argument(
+        "--password",
+        default=None,
+        help="Optional password for ZIP archives (or SCB_ZIP_PASSWORD)",
+    )
+
     args = parser.parse_args()
 
     def info(message: str) -> None:
@@ -5542,6 +5900,15 @@ def run_cli() -> int:
 
     if args.source_files and not args.merge:
         print("Error: --source-files can only be used with --merge.")
+        return 1
+
+    if (
+        args.password
+        and not args.zip
+        and not (args.split and is_zip_archive(args.split[0]))
+        and not (args.merge and Path(args.merge[1]).suffix.lower() == ".zip")
+    ):
+        print("Error: --password requires a ZIP input or ZIP output.")
         return 1
 
     split_only_used = any(
@@ -5589,6 +5956,15 @@ def run_cli() -> int:
     if args.merge:
         source, output = args.merge
         output_path = Path(output)
+        zip_output = bool(args.zip or output_path.suffix.lower() == ".zip")
+        password = resolve_zip_password(args.password)
+        if password and not zip_output:
+            print("Error: --password requires ZIP output or a .zip output path.")
+            return 1
+        member_name = output_path.name
+        if zip_output and output_path.suffix.lower() != ".zip":
+            output_path = output_path.with_suffix(".zip")
+            output = str(output_path)
         if output_path.exists() and not args.overwrite:
             print(
                 f"Error: Output file already exists: {output}. "
@@ -5596,13 +5972,17 @@ def run_cli() -> int:
             )
             return 1
         info(f"Merging files from '{source}' to '{output}'...")
+        bundle_tmp = None
         try:
             options = _parse_bundle_options(args)
             extensions = _normalize_extensions(args.extensions)
+            if zip_output:
+                bundle_tmp = str(output_path) + ".bundle.tmp"
+            target_output = bundle_tmp if bundle_tmp else output
             if args.source_files:
                 result = merge_source_files(
                     source.split(";"),
-                    output,
+                    target_output,
                     extensions=extensions,
                     filters=None,
                     skip_hidden=False,
@@ -5613,11 +5993,19 @@ def run_cli() -> int:
                     extensions = list(DEFAULT_EXTENSIONS)
                 result = merge_source_folder(
                     source,
-                    output,
+                    target_output,
                     extensions=extensions,
                     skip_hidden=True,
                     options=options,
                 )
+            if zip_output:
+                create_zip_archive(
+                    output, target_output, member_name=member_name, password=password
+                )
+                result.output_path = output
+                with contextlib.suppress(OSError):
+                    Path(target_output).unlink()
+                bundle_tmp = None
             info(
                 "Merge completed successfully. "
                 f"Files: {result.files_processed}. Approx. tokens: {result.token_estimate}"
@@ -5626,6 +6014,10 @@ def run_cli() -> int:
         except Exception as e:  # noqa: BLE001
             print(f"Error during merge: {e}")
             return 1
+        finally:
+            if bundle_tmp is not None:
+                with contextlib.suppress(OSError):
+                    Path(bundle_tmp).unlink()
     elif args.split:
         source, output = args.split
         info(f"Splitting files from '{source}' to '{output}'...")
@@ -5643,6 +6035,7 @@ def run_cli() -> int:
                 restore_encoding=args.restore_encoding,
                 line_numbers=args.line_numbers,
                 force=args.force,
+                password=resolve_zip_password(args.password),
             )
             report = result.report
             info(f"Split completed successfully. Files: {result.files_processed}.")
