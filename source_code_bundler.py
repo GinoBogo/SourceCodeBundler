@@ -4864,7 +4864,8 @@ class OptionsDialog(_ToplevelBase):
     def build_ui(self) -> None:
         main = ttk.Frame(self, style="App.TFrame", padding=16)
         main.pack(fill=tk.BOTH, expand=True)
-        notebook = ttk.Notebook(main)
+        self.notebook = ttk.Notebook(main)
+        notebook = self.notebook
         notebook.pack(fill=tk.BOTH, expand=True)
 
         ext_tab = ttk.Frame(notebook, style="Surface.TFrame", padding=16)
@@ -5065,6 +5066,9 @@ class OptionsDialog(_ToplevelBase):
 
         _equalize_notebook_tabs(notebook)
 
+        notebook.bind("<Motion>", self._on_notebook_motion)
+        notebook.bind("<Leave>", lambda _e: notebook.configure(cursor=""))
+
         button_frame = ttk.Frame(main, style="App.TFrame")
         button_frame.pack(fill=tk.X, pady=(12, 0))
         ChamferButton(
@@ -5255,6 +5259,13 @@ class OptionsDialog(_ToplevelBase):
             self.local_map_mode_var.set(False)
 
     # Dialog actions ----------------------------------------------------
+
+    def _on_notebook_motion(self, event: tk.Event) -> None:
+        try:
+            region = self.notebook.identify(event.x, event.y)
+        except tk.TclError:
+            region = ""
+        self.notebook.configure(cursor="hand2" if region in {"tab", "label", "padding", "focus"} else "")
 
     def apply(self) -> None:
         for ext in DEFAULT_EXTENSIONS:
