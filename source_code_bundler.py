@@ -18,6 +18,7 @@ import codecs
 import contextlib
 import fnmatch
 import hashlib
+import io
 import json
 import os
 import re
@@ -1140,53 +1141,63 @@ def _parse_index_line(text: str) -> tuple[str, dict[str, str]] | None:
     return path, meta
 
 
-def _load_index(bundle_path: str) -> dict[str, dict[str, str]]:
-    """Reads only the FILE INDEX block; returns {} when absent."""
+def _load_index_text(text: str) -> dict[str, dict[str, str]]:
+    """Reads only the FILE INDEX block from bundle text."""
     result: dict[str, dict[str, str]] = {}
     in_index = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if START_FILE_INDEX in stripped:
+            in_index = True
+            continue
+        if END_FILE_INDEX in stripped:
+            break
+        if in_index:
+            parsed = _parse_index_line(_unwrap_comment(stripped))
+            if parsed:
+                path, meta = parsed
+                result[_normalize_index_path(path)] = meta
+    return result
+
+
+def _load_index(bundle_path: str) -> dict[str, dict[str, str]]:
+    """Reads only the FILE INDEX block; returns {} when absent."""
     try:
         with open(bundle_path, "r", encoding="utf-8", newline="") as handle:
-            for line in handle:
-                stripped = line.strip()
-                if START_FILE_INDEX in stripped:
-                    in_index = True
-                    continue
-                if END_FILE_INDEX in stripped:
-                    break
-                if in_index:
-                    parsed = _parse_index_line(_unwrap_comment(stripped))
-                    if parsed:
-                        path, meta = parsed
-                        result[_normalize_index_path(path)] = meta
+            return _load_index_text(handle.read())
     except OSError:
-        pass
+        return {}
+
+
+def _read_header_meta_text(text: str) -> dict[str, str]:
+    """Reads metadata key/value lines from bundle header text."""
+    result: dict[str, str] = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if START_FILE_INDEX in stripped:
+            break
+        body = _unwrap_comment(stripped)
+        key, separator, value = body.partition(":")
+        if not separator:
+            continue
+        normalized_key = key.strip().lower()
+        if normalized_key in {
+            "version",
+            "profile",
+            "editable",
+            "line_numbers",
+        }:
+            result[normalized_key] = value.strip().lower()
     return result
 
 
 def _read_header_meta(bundle_path: str) -> dict[str, str]:
     """Reads metadata key/value lines from the bundle header region."""
-    result: dict[str, str] = {}
     try:
         with open(bundle_path, "r", encoding="utf-8", newline="") as handle:
-            for line in handle:
-                stripped = line.strip()
-                if START_FILE_INDEX in stripped:
-                    break
-                body = _unwrap_comment(stripped)
-                key, separator, value = body.partition(":")
-                if not separator:
-                    continue
-                normalized_key = key.strip().lower()
-                if normalized_key in {
-                    "version",
-                    "profile",
-                    "editable",
-                    "line_numbers",
-                }:
-                    result[normalized_key] = value.strip().lower()
+            return _read_header_meta_text(handle.read())
     except OSError:
-        pass
-    return result
+        return {}
 
 
 # ==============================================================================
@@ -1685,6 +1696,8 @@ _REPORT_KEYS = (
 def _split_source_code_impl(
     source_file: str,
     output_dir: str,
+    source_text: str | None = None,
+    against_text: str | None = None,
     overwrite: bool = False,
     filters: list[FilterRule] | None = None,
     progress_callback: ProgressCallback | None = None,
@@ -1728,10 +1741,16 @@ def _split_source_code_impl(
     filters = _dedupe_filter_rules(filters or [])
 
     source_path = Path(source_file)
-    header_meta = _read_header_meta(source_file)
+    if source_text is None:
+        header_meta = _read_header_meta(source_file)
+    else:
+        header_meta = _read_header_meta_text(source_text)
     against_meta: dict[str, str] = {}
     if against:
-        against_meta = _read_header_meta(against)
+        if against_text is None:
+            against_meta = _read_header_meta(against)
+        else:
+            against_meta = _read_header_meta_text(against_text)
     effective_meta = dict(against_meta)
     effective_meta.update(header_meta)
 
@@ -1744,8 +1763,17 @@ def _split_source_code_impl(
     if not verify:
         output_path.mkdir(parents=True, exist_ok=True)
 
-    own_index = _load_index(source_file)
-    recon_index = _load_index(against) if against else own_index
+    if source_text is None:
+        own_index = _load_index(source_file)
+    else:
+        own_index = _load_index_text(source_text)
+    if against:
+        if against_text is None:
+            recon_index = _load_index(against)
+        else:
+            recon_index = _load_index_text(against_text)
+    else:
+        recon_index = own_index
 
     if line_numbers is None:
         numbered_meta = effective_meta.get("line_numbers", "off")
@@ -1755,7 +1783,10 @@ def _split_source_code_impl(
 
     report: dict[str, list[str]] = {key: [] for key in _REPORT_KEYS}
     seen: set[str] = set()
-    total_bytes = source_path.stat().st_size
+    if source_text is None:
+        total_bytes = source_path.stat().st_size
+    else:
+        total_bytes = len(source_text.encode("utf-8"))
     bytes_read = 0
     current_block: dict[str, Any] | None = None
     skip_error_block = False
@@ -1793,7 +1824,11 @@ def _split_source_code_impl(
                     os.remove(tmp_path)
         return final_path
 
-    with source_path.open("r", encoding="utf-8", newline="") as handle:
+    if source_text is None:
+        handle = source_path.open("r", encoding="utf-8", newline="")
+    else:
+        handle = io.StringIO(source_text, newline="")
+    try:
         for line_number, line in enumerate(handle, 1):
             bytes_read += len(line.encode("utf-8"))
             if cancel_check and cancel_check():
@@ -2082,6 +2117,9 @@ def _split_source_code_impl(
                 current_block["buffer"].append(out_payload)
                 current_block["wrote_any"] = current_block["wrote_any"] or bool(payload)
                 current_block["last_ended"] = payload.endswith(("\n", "\r"))
+    finally:
+        handle.close()
+
     if current_block is not None:
         report["structural"].append(
             f"Unclosed block at EOF: {current_block['raw']} "
@@ -2123,35 +2161,38 @@ def split_source_code(
     force: bool = False,
     password: str | None = None,
 ) -> OperationResult:
-    """Reconstructs files, transparently reading ZIP archives when needed."""
-    temp_dir = None
-    try:
-        effective_source = source_file
-        if is_zip_archive(source_file):
-            effective_source, temp_dir = extract_zip_bundle(
-                source_file, password=password
-            )
-        return _split_source_code_impl(
-            effective_source,
-            output_dir,
-            overwrite=overwrite,
-            filters=filters,
-            progress_callback=progress_callback,
-            cancel_check=cancel_check,
-            warning_callback=warning_callback,
-            against=against,
-            only_changed=only_changed,
-            verify=verify,
-            strict=strict,
-            allow_delete=allow_delete,
-            restore_eol=restore_eol,
-            restore_encoding=restore_encoding,
-            line_numbers=line_numbers,
-            force=force,
-        )
-    finally:
-        if temp_dir is not None:
-            temp_dir.cleanup()
+    """Reconstructs files, transparently reading ZIP archives in memory."""
+    source_text = None
+    if is_zip_archive(source_file):
+        data = extract_zip_bytes(source_file, password=password)
+        source_text = data.decode("utf-8")
+
+    against_text = None
+    if against and is_zip_archive(against):
+        against_password = password
+        data = extract_zip_bytes(against, password=against_password)
+        against_text = data.decode("utf-8")
+
+    return _split_source_code_impl(
+        source_file,
+        output_dir,
+        source_text=source_text,
+        against_text=against_text,
+        overwrite=overwrite,
+        filters=filters,
+        progress_callback=progress_callback,
+        cancel_check=cancel_check,
+        warning_callback=warning_callback,
+        against=against,
+        only_changed=only_changed,
+        verify=verify,
+        strict=strict,
+        allow_delete=allow_delete,
+        restore_eol=restore_eol,
+        restore_encoding=restore_encoding,
+        line_numbers=line_numbers,
+        force=force,
+    )
 
 
 def apply_patch(
@@ -2337,67 +2378,74 @@ def create_zip_archive(
                 temp_zip.unlink()
 
 
+def extract_zip_bytes(
+    zip_path: str | Path,
+    *,
+    password: str | None = None,
+    member_name: str | None = None,
+) -> bytes:
+    """Extracts and returns a ZIP member's bytes in memory."""
+    archive_path = Path(zip_path)
+    if password:
+        if shutil.which("unzip") is None:
+            raise RuntimeError(
+                "The 'unzip' command is required to read password-protected ZIP archives."
+            )
+        list_result = subprocess.run(
+            ["unzip", "-Z1", str(archive_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if list_result.returncode != 0:
+            raise RuntimeError(
+                "Failed to inspect ZIP archive: " + list_result.stderr.strip()
+            )
+        names = [line for line in list_result.stdout.splitlines() if line.strip()]
+        chosen = _choose_zip_member(names, member_name)
+        if (
+            any(part in {"..", ""} for part in Path(chosen).parts)
+            or Path(chosen).is_absolute()
+        ):
+            raise ValueError(f"Unsafe ZIP member path rejected: {chosen}")
+        extract_result = subprocess.run(
+            ["unzip", "-P", password, "-p", str(archive_path), chosen],
+            capture_output=True,
+            check=False,
+        )
+        if extract_result.returncode != 0:
+            raise ValueError(
+                "Failed to extract ZIP archive (wrong password or corrupt archive): "
+                + extract_result.stderr.decode("utf-8", "replace").strip()
+            )
+        return extract_result.stdout
+
+    with zipfile.ZipFile(archive_path) as archive:
+        names = archive.namelist()
+        chosen = _choose_zip_member(names, member_name)
+        if (
+            any(part in {"..", ""} for part in Path(chosen).parts)
+            or Path(chosen).is_absolute()
+        ):
+            raise ValueError(f"Unsafe ZIP member path rejected: {chosen}")
+        info = archive.getinfo(chosen)
+        if info.flag_bits & 0x1:
+            raise ZipPasswordRequired("ZIP archive is encrypted; provide a password.")
+        return archive.read(chosen)
+
+
 def extract_zip_bundle(
     zip_path: str | Path,
     *,
     password: str | None = None,
     member_name: str | None = None,
 ) -> tuple[str, tempfile.TemporaryDirectory]:
-    """Extracts a bundle from a ZIP archive into a temporary directory."""
-    archive_path = Path(zip_path)
+    """Compatibility wrapper that writes an in-memory extraction to a temp file."""
+    data = extract_zip_bytes(zip_path, password=password, member_name=member_name)
     temp_dir = tempfile.TemporaryDirectory(prefix="scb_unzip_")
     try:
-        if password:
-            if shutil.which("unzip") is None:
-                raise RuntimeError(
-                    "The 'unzip' command is required to read password-protected ZIP archives."
-                )
-            list_result = subprocess.run(
-                ["unzip", "-Z1", str(archive_path)],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if list_result.returncode != 0:
-                raise RuntimeError(
-                    "Failed to inspect ZIP archive: " + list_result.stderr.strip()
-                )
-            names = [line for line in list_result.stdout.splitlines() if line.strip()]
-            chosen = _choose_zip_member(names, member_name)
-            if (
-                any(part in {"..", ""} for part in Path(chosen).parts)
-                or Path(chosen).is_absolute()
-            ):
-                raise ValueError(f"Unsafe ZIP member path rejected: {chosen}")
-            extract_result = subprocess.run(
-                ["unzip", "-P", password, "-p", str(archive_path), chosen],
-                capture_output=True,
-                check=False,
-            )
-            if extract_result.returncode != 0:
-                raise ValueError(
-                    "Failed to extract ZIP archive (wrong password or corrupt archive): "
-                    + extract_result.stderr.decode("utf-8", "replace").strip()
-                )
-            data = extract_result.stdout
-        else:
-            with zipfile.ZipFile(archive_path) as archive:
-                names = archive.namelist()
-                chosen = _choose_zip_member(names, member_name)
-                if (
-                    any(part in {"..", ""} for part in Path(chosen).parts)
-                    or Path(chosen).is_absolute()
-                ):
-                    raise ValueError(f"Unsafe ZIP member path rejected: {chosen}")
-                info = archive.getinfo(chosen)
-                if info.flag_bits & 0x1:
-                    raise ZipPasswordRequired(
-                        "ZIP archive is encrypted; provide a password."
-                    )
-                data = archive.read(chosen)
-
-        output_name = _safe_zip_member_name(chosen)
-        output_path = Path(temp_dir.name) / output_name
+        chosen = _safe_zip_member_name(member_name or "bundle.txt")
+        output_path = Path(temp_dir.name) / chosen
         output_path.write_bytes(data)
         return str(output_path), temp_dir
     except Exception:
@@ -3546,7 +3594,12 @@ def select_save_file(
 
 
 def _create_rule_input_dialog(
-    parent: tk.Toplevel, title: str, prompt_text: str, initial_value: str = ""
+    parent: tk.Toplevel,
+    title: str,
+    prompt_text: str,
+    initial_value: str = "",
+    *,
+    show: str = "",
 ) -> str | None:
     """Create a dialog to get a filter rule from the user.
 
@@ -3583,7 +3636,7 @@ def _create_rule_input_dialog(
         anchor=tk.W, pady=(0, 6)
     )
 
-    entry = ttk.Entry(content_frame, textvariable=entry_var, width=40)
+    entry = ttk.Entry(content_frame, textvariable=entry_var, width=40, show=show)
     entry.pack(fill=tk.X)
     entry.focus_set()
     entry.select_range(0, "end")
@@ -4501,6 +4554,7 @@ class BundlerGUI:
                 self.root,
                 "ZIP Password",
                 "Enter password for the ZIP archive:",
+                show="*",
             )
             if not prompted:
                 self._set_status("Operation cancelled.", "warning")
