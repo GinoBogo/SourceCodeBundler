@@ -2408,6 +2408,9 @@ def _configure_styles(root: tk.Tk) -> None:
         "TNotebook.Tab",
         background=[("selected", COLORS["surface"])],
         foreground=[("selected", COLORS["primary"])],
+        # Neutralize clam's built-in per-state padding map (selected tabs
+        # otherwise shrink to "6 4 6 2", making tab widths state-dependent).
+        padding=[],
     )
     style.configure(
         "Treeview",
@@ -4738,6 +4741,75 @@ class BundlerGUI:
 _ToplevelBase = tk.Toplevel if tk is not None else object
 
 
+def _pad_label_to_width(label: str, target: int, font: Any) -> str:
+    """Centers a label in an exact pixel width using invisible space glyphs.
+
+    ttk.Notebook (Tk 8.6/clam) ignores the per-tab ``padding`` option when
+    sizing tabs, so equal tab widths are achieved by padding the label text.
+    Uses progressively narrower Unicode spaces (measured at runtime) to fill
+    the remaining width exactly; returns the label unchanged when no
+    measurable space glyph is available.
+    """
+    if font is None:
+        return label
+    try:
+        total = target - font.measure(label)
+    except Exception:  # noqa: BLE001
+        return label
+    if total < 2:
+        return label
+    coins = sorted(
+        (
+            (width, char)
+            for width, char in (
+                (font.measure(char), char)
+                for char in ("\u00a0", "\u2009", "\u200a")  # nbsp, thin, hair
+            )
+            if width > 0
+        ),
+        reverse=True,
+    )
+    if not coins:
+        return label
+
+    def build(width: int) -> str:
+        parts: list[str] = []
+        for coin_width, char in coins:
+            while width >= coin_width:
+                parts.append(char)
+                width -= coin_width
+        return "".join(parts)
+
+    left = build(total // 2)
+    right = build(total - total // 2)
+    return left + label + right
+
+
+def _equalize_notebook_tabs(notebook: Any) -> None:
+    """Gives every notebook tab the same rendered width.
+
+    Pads each tab label symmetrically so all labels measure the width of
+    the widest label; combined with uniform style padding this yields
+    equal-width tabs with centered labels. Measures with the font the tab
+    labels actually render with (resolved from the style hierarchy), not
+    ``TkDefaultFont``.
+    """
+    tabs = list(notebook.tabs())
+    if not tabs or tkfont is None or ttk is None:
+        return
+    try:
+        font_description = (
+            ttk.Style(notebook).lookup("TNotebook.Tab", "font") or "TkDefaultFont"
+        )
+        font = tkfont.Font(font=font_description)
+    except Exception:  # noqa: BLE001
+        font = tkfont.Font(font="TkDefaultFont")
+    texts = [str(notebook.tab(tab, "text")) for tab in tabs]
+    target = max(font.measure(text.strip("\u00a0\u2009\u200a")) for text in texts)
+    for tab, text in zip(tabs, texts):
+        notebook.tab(tab, text=_pad_label_to_width(text, target, font))
+
+
 class OptionsDialog(_ToplevelBase):
     """Dialog for editing file extensions and filter rules."""
 
@@ -4990,6 +5062,8 @@ class OptionsDialog(_ToplevelBase):
             style="Muted.TLabel",
         ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(8, 0))
         llm_tab.columnconfigure(1, weight=1)
+
+        _equalize_notebook_tabs(notebook)
 
         button_frame = ttk.Frame(main, style="App.TFrame")
         button_frame.pack(fill=tk.X, pady=(12, 0))
