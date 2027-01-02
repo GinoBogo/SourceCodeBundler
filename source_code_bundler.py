@@ -2802,6 +2802,26 @@ def _estimate_text_lines(text: str, width: int) -> int:
     return max(wrapped, 2)
 
 
+def _screen_line_budget(widget: tk.Misc, font_style: Any) -> int:
+    """Computes the max text lines fitting ~80% of the screen height."""
+    try:
+        if isinstance(font_style, tkfont.Font):
+            line_px = font_style.metrics("linespace")
+        elif isinstance(font_style, tuple) and len(font_style) >= 2:
+            line_px = tkfont.Font(family=font_style[0], size=font_style[1]).metrics(
+                "linespace"
+            )
+        else:
+            line_px = 20
+    except tk.TclError:
+        line_px = 20
+    line_px = max(int(line_px), 1)
+    # Reserve space for the title bar, padding, icon and button rows.
+    chrome_px = 160
+    budget_px = int(widget.winfo_screenheight() * 0.8) - chrome_px
+    return max(8, budget_px // line_px)
+
+
 def _get_font_style() -> tuple[str, int]:
     """Returns the preferred UI font family and size for the platform."""
     font_family = "Segoe UI" if os.name == "nt" else "Helvetica"
@@ -3189,6 +3209,7 @@ class GMessageBox:
         text_height: int | None = None,
         wrap: bool = True,
         monospace: bool = False,
+        max_text_height: int | None = None,
     ) -> Any:
         # Default buttons if not provided
         if buttons is None:
@@ -3217,6 +3238,27 @@ class GMessageBox:
                 font_style = fixed
             except (tk.TclError, AttributeError, RuntimeError):
                 font_style = ("Courier New", font_size)
+
+        # Never let a dialog exceed the screen; an explicit cap can only
+        # shrink it further.
+        screen_cap = _screen_line_budget(dialog, font_style)
+        effective_max_height = (
+            screen_cap if max_text_height is None else min(max_text_height, screen_cap)
+        )
+
+        def _resolve_display_height(content: str) -> tuple[int, bool]:
+            """Computes the visible line count and vertical-scrollbar need."""
+            if text_height is not None:
+                estimated = text_height
+            elif wrap:
+                estimated = _estimate_text_lines(content, text_width)
+            else:
+                estimated = max(len(content.splitlines() or [""]), 2)
+            if estimated > effective_max_height:
+                return effective_max_height, True
+            return estimated, False
+
+        needs_v_scroll = False
 
         # Get dialog background color
         bg_color = COLORS["surface"]
@@ -3267,12 +3309,7 @@ class GMessageBox:
             ]:
                 plain_message = plain_message.replace(tag, "")
 
-            if text_height is not None:
-                estimated_height = text_height
-            elif wrap:
-                estimated_height = _estimate_text_lines(plain_message, text_width)
-            else:
-                estimated_height = max(len(plain_message.splitlines() or [""]), 2)
+            estimated_height, needs_v_scroll = _resolve_display_height(plain_message)
 
             # Use Text widget for rich text support
             text_widget = tk.Text(
@@ -3382,12 +3419,7 @@ class GMessageBox:
 
             text_widget.config(state=tk.DISABLED)
         else:
-            if text_height is not None:
-                estimated_height = text_height
-            elif wrap:
-                estimated_height = _estimate_text_lines(message, text_width)
-            else:
-                estimated_height = max(len(message.splitlines() or [""]), 2)
+            estimated_height, needs_v_scroll = _resolve_display_height(message)
             text_widget = tk.Text(
                 text_container,
                 font=font_style,
@@ -3414,7 +3446,14 @@ class GMessageBox:
                 text_container, orient="horizontal", command=text_widget.xview
             )
             text_widget.configure(xscrollcommand=h_scroll.set)
-            h_scroll.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+            h_scroll.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+
+        if needs_v_scroll:
+            v_scroll = ttk.Scrollbar(
+                text_container, orient="vertical", command=text_widget.yview
+            )
+            text_widget.configure(yscrollcommand=v_scroll.set)
+            v_scroll.grid(row=0, column=1, sticky="ns")
 
         # Button setup
         btn_frame = ttk.Frame(main_frame, style="Surface.TFrame")
@@ -3470,6 +3509,7 @@ class GMessageBox:
         text_height: int | None = None,
         wrap: bool = True,
         monospace: bool = False,
+        max_text_height: int | None = None,
     ) -> None:
         GMessageBox._create_dialog(
             title,
@@ -3482,6 +3522,7 @@ class GMessageBox:
             text_height=text_height,
             wrap=wrap,
             monospace=monospace,
+            max_text_height=max_text_height,
         )
 
     @staticmethod
@@ -3713,9 +3754,7 @@ class BundlerGUI:
             "patch": {"source": "", "destination": ""},
         }
 
-        self.merge_source_history = _str_history(
-            config.get("merge_source_history", [])
-        )
+        self.merge_source_history = _str_history(config.get("merge_source_history", []))
         self.merge_dest_history = _str_history(config.get("merge_dest_history", []))
         self.split_source_history = _str_history(config.get("split_source_history", []))
         self.split_dest_history = _str_history(config.get("split_dest_history", []))
@@ -5112,6 +5151,7 @@ class BundlerGUI:
             text_width=78,
             wrap=False,
             monospace=True,
+            max_text_height=30,
         )
 
     def on_close(self) -> None:
