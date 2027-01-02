@@ -55,7 +55,6 @@ CONFIG_FILE        = os.path.join(
 GUI_CHECKED_CHAR   = "✓"
 GUI_UNCHECKED_CHAR = "☐"
 FILE_ENCODINGS     = ["utf-8", "cp1252", "latin-1"]
-BUTTON_WIDTH       = 10
 FIELD_LABEL_WIDTH  = 14
 VERSION            = "2.1"
 
@@ -231,7 +230,8 @@ def _build_header_lines(
         "2. FILE INDEX (path | SIZE | LINES | TOKENS | SHA256 | ENC | EOL)",
         "3. FILE BLOCKS (verbatim source between START/END markers)",
         "",
-        "MARKERS:",
+        "MARKERS (the writer prefixes the comment token; split also accepts bare",
+        "markers with no leading comment token):",
         f"- Start:  {START_FILE_MERGE} <path>",
         f"- End:    {END_FILE_MERGE} <path>",
         f"- Delete: {DELETE_FILE_MERGE} <path>   (needs --allow-delete)",
@@ -277,9 +277,10 @@ def _create_split_pattern(marker: str, *, has_arg: bool = True):
         re.Pattern: Compiled regex pattern.
     """
     suffix = r"(?:\s*(?:\*/|-->)?)?$"
+    prefix = r"(?:(\S+)\s+)?"
     if has_arg:
-        return re.compile(r"^(\S+)\s+" + re.escape(marker) + r"\s+(.+?)" + suffix)
-    return re.compile(r"^(\S+)\s+" + re.escape(marker) + suffix)
+        return re.compile(r"^" + prefix + re.escape(marker) + r"\s+(.+?)" + suffix)
+    return re.compile(r"^" + prefix + re.escape(marker) + suffix)
 
 
 # fmt: off
@@ -588,6 +589,8 @@ def _map_python(content: str) -> str:
         return content
 
     out: list[str] = []
+    if min(keep) > 1:
+        out.append("...")
     previous = 0
     for number in sorted(keep):
         if previous and number > previous + 1:
@@ -621,7 +624,11 @@ def _map_content(content: str, suffix: str) -> str:
     previous_index = -1
     for index, line in enumerate(lines):
         if line in keep:
-            if previous_index >= 0 and index > previous_index + 1:
+            if previous_index == -1:
+                gap = index > 0
+            else:
+                gap = index > previous_index + 1
+            if gap:
                 out.append("...")
             out.append(line)
             previous_index = index
@@ -731,11 +738,15 @@ def _normalize_extensions(extensions: list[str] | None) -> list[str] | None:
     return normalized
 
 
-def _dedupe_filter_rules(rules: list[dict[str, Any]]) -> list[FilterRule]:
+def _dedupe_filter_rules(rules: Any) -> list[FilterRule]:
     """Returns normalized filter rules with duplicates removed."""
+    if not isinstance(rules, (list, tuple)):
+        return []
     seen: set[str] = set()
     result: list[FilterRule] = []
     for rule in rules:
+        if not isinstance(rule, dict):
+            continue
         normalized = str(rule.get("rule", "")).strip()
         key = normalized.lower()
         if not normalized or key in seen:
@@ -745,9 +756,16 @@ def _dedupe_filter_rules(rules: list[dict[str, Any]]) -> list[FilterRule]:
     return result
 
 
-def _copy_filter_rules(rules: list[FilterRule]) -> list[FilterRule]:
+def _copy_filter_rules(rules: Any) -> list[FilterRule]:
     """Returns a deduped copy of filter rules safe to mutate independently."""
-    return _dedupe_filter_rules([dict(rule) for rule in rules])
+    return _dedupe_filter_rules(rules)
+
+
+def _str_history(raw: Any, limit: int = 10) -> list[str]:
+    """Returns a bounded list of history strings, tolerating bad config data."""
+    if not isinstance(raw, list):
+        return []
+    return [str(item) for item in raw[:limit]]
 
 
 # ==============================================================================
@@ -809,6 +827,10 @@ def _matches_filter(path: Path, filters: list[FilterRule] | None) -> bool:
     if not filters:
         return False
 
+    # Absolute paths never contribute directory components: callers pass
+    # bundle-relative paths for directory matching.
+    parts = () if path.is_absolute() else path.parts
+
     for f in filters:
         if not f.get("active", True):
             continue
@@ -818,7 +840,7 @@ def _matches_filter(path: Path, filters: list[FilterRule] | None) -> bool:
 
         # Check if rule matches the filename or any part of the path
         if fnmatch.fnmatch(path.name, rule) or any(
-            fnmatch.fnmatch(part, rule) for part in path.parts
+            fnmatch.fnmatch(part, rule) for part in parts
         ):
             return True
     return False
@@ -844,6 +866,14 @@ def _collect_files(
     Returns:
         list[Path]: Matching file paths.
     """
+    base = source_path.parent if source_path.parent != source_path else source_path
+
+    def _bundle_rel(path: Path) -> Path:
+        try:
+            return path.relative_to(base)
+        except ValueError:
+            return Path(path.name)
+
     matching_files: list[Path] = []
     for root, dirs, files in os.walk(source_path):
         root_path = Path(root)
@@ -851,7 +881,7 @@ def _collect_files(
             dirname
             for dirname in dirs
             if (not skip_hidden or not dirname.startswith("."))
-            and not _matches_filter(root_path / dirname, filters)
+            and not _matches_filter(_bundle_rel(root_path / dirname), filters)
         )
         for filename in sorted(files):
             file_path = root_path / filename
@@ -866,7 +896,7 @@ def _collect_files(
                 and not (len(rel_parts) == 1 and name_ok)
             ):
                 continue
-            if _matches_filter(file_path, filters):
+            if _matches_filter(_bundle_rel(file_path), filters):
                 continue
             ext_ok = extensions is None or file_path.suffix.lower() in extensions
             if name_ok or ext_ok:
@@ -1509,7 +1539,7 @@ def merge_source_files(
     if use_docs:
         context_names.extend(CONTEXT_FILENAMES)
 
-    valid_files: list[Path] = []
+    candidates: list[Path] = []
     filtered_files: list[str] = []
     wrong_extension_files: list[str] = []
 
@@ -1535,11 +1565,31 @@ def merge_source_files(
             wrong_extension_files.append(str(file_path))
             continue
 
-        if filters and _matches_filter(file_path, filters):
-            filtered_files.append(str(file_path))
-            continue
+        candidates.append(file_path)
 
-        valid_files.append(file_path)
+    valid_files: list[Path] = []
+    if filters and candidates:
+        try:
+            filter_base: Path | None = Path(
+                os.path.commonpath([str(path.parent) for path in candidates])
+            )
+        except ValueError:
+            filter_base = None
+
+        for file_path in candidates:
+            if filter_base is not None:
+                try:
+                    relative_path = file_path.relative_to(filter_base)
+                except ValueError:
+                    relative_path = Path(file_path.name)
+            else:
+                relative_path = Path(file_path.name)
+            if _matches_filter(relative_path, filters):
+                filtered_files.append(str(file_path))
+            else:
+                valid_files.append(file_path)
+    else:
+        valid_files = candidates
 
     total_files = len(valid_files)
     if total_files == 0:
@@ -1884,7 +1934,7 @@ def _split_source_code_impl(
                     report["structural"].append(
                         f"Unsafe path rejected at line {line_number}: {original_path_str}"
                     )
-                elif _matches_filter(target_path, filters):
+                elif _matches_filter(Path(normalized_path), filters):
                     _warn(
                         f"Skipping filtered path: {original_path_str}",
                         warning_callback,
@@ -2032,7 +2082,7 @@ def _split_source_code_impl(
                 skip_error_block = True
                 continue
 
-            if ERROR_MSG_SPLIT.match(stripped):
+            if current_block is None and ERROR_MSG_SPLIT.match(stripped):
                 continue
 
             del_match = DELETE_FILE_SPLIT.match(stripped)
@@ -2292,7 +2342,7 @@ def is_zip_archive(path: str | Path) -> bool:
             signature = handle.read(4)
     except OSError:
         return False
-    return signature in {b"PK\\x03\\x04", b"PK\\x05\\x06", b"PK\\x07\\x08"}
+    return signature in {b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"}
 
 
 def resolve_zip_password(cli_value: str | None = None) -> str | None:
@@ -2301,12 +2351,6 @@ def resolve_zip_password(cli_value: str | None = None) -> str | None:
         return cli_value
     env_value = os.environ.get("SCB_ZIP_PASSWORD")
     return env_value if env_value else None
-
-
-def _safe_zip_member_name(member: str) -> str:
-    """Returns a safe basename for an extracted ZIP member."""
-    name = Path(member).name
-    return name if name and name not in {".", ".."} else "bundle.txt"
 
 
 def _choose_zip_member(names: list[str], preferred: str | None = None) -> str:
@@ -2432,25 +2476,6 @@ def extract_zip_bytes(
         if info.flag_bits & 0x1:
             raise ZipPasswordRequired("ZIP archive is encrypted; provide a password.")
         return archive.read(chosen)
-
-
-def extract_zip_bundle(
-    zip_path: str | Path,
-    *,
-    password: str | None = None,
-    member_name: str | None = None,
-) -> tuple[str, tempfile.TemporaryDirectory]:
-    """Compatibility wrapper that writes an in-memory extraction to a temp file."""
-    data = extract_zip_bytes(zip_path, password=password, member_name=member_name)
-    temp_dir = tempfile.TemporaryDirectory(prefix="scb_unzip_")
-    try:
-        chosen = _safe_zip_member_name(member_name or "bundle.txt")
-        output_path = Path(temp_dir.name) / chosen
-        output_path.write_bytes(data)
-        return str(output_path), temp_dir
-    except Exception:
-        temp_dir.cleanup()
-        raise
 
 
 def zip_requires_password(path: str | Path) -> bool:
@@ -2933,7 +2958,6 @@ if tk is not None:
             text,
             command=None,
             style="TButton",
-            width=10,
             cursor="hand2",
             state="normal",
         ):
@@ -3417,7 +3441,6 @@ class GMessageBox:
                 container,
                 text=text,
                 command=lambda v=value: on_btn(v),
-                width=BUTTON_WIDTH,
                 cursor="hand2",
                 style="Accent.TButton" if default else "TButton",
             )
@@ -3655,14 +3678,12 @@ def _create_rule_input_dialog(
         text="Apply",
         command=on_apply,
         cursor="hand2",
-        width=BUTTON_WIDTH,
     ).pack(side=tk.LEFT, padx=5)
     ChamferButton(
         btn_container,
         text="Cancel",
         command=input_dialog.destroy,
         cursor="hand2",
-        width=BUTTON_WIDTH,
     ).pack(side=tk.LEFT, padx=5)
 
     input_dialog.update_idletasks()
@@ -3692,12 +3713,14 @@ class BundlerGUI:
             "patch": {"source": "", "destination": ""},
         }
 
-        self.merge_source_history = list(config.get("merge_source_history", []))[:10]
-        self.merge_dest_history = list(config.get("merge_dest_history", []))[:10]
-        self.split_source_history = list(config.get("split_source_history", []))[:10]
-        self.split_dest_history = list(config.get("split_dest_history", []))[:10]
-        self.patch_source_history = list(config.get("patch_source_history", []))[:10]
-        self.patch_dest_history = list(config.get("patch_dest_history", []))[:10]
+        self.merge_source_history = _str_history(
+            config.get("merge_source_history", [])
+        )
+        self.merge_dest_history = _str_history(config.get("merge_dest_history", []))
+        self.split_source_history = _str_history(config.get("split_source_history", []))
+        self.split_dest_history = _str_history(config.get("split_dest_history", []))
+        self.patch_source_history = _str_history(config.get("patch_source_history", []))
+        self.patch_dest_history = _str_history(config.get("patch_dest_history", []))
 
         for mode in ("merge", "split", "patch"):
             source_hist, dest_hist = self._history_for_mode(mode)
@@ -3706,8 +3729,11 @@ class BundlerGUI:
             if dest_hist:
                 self.mode_state[mode]["destination"] = dest_hist[0]
 
+        raw_extensions = config.get("extensions")
+        if not isinstance(raw_extensions, dict):
+            raw_extensions = {}
         self.extension_vars = {
-            ext: tk.BooleanVar(value=config.get("extensions", {}).get(ext, True))
+            ext: tk.BooleanVar(value=raw_extensions.get(ext, True))
             for ext in DEFAULT_EXTENSIONS
         }
         self.overwrite_mode = tk.BooleanVar(value=config.get("overwrite_mode", False))
@@ -3747,9 +3773,7 @@ class BundlerGUI:
         self.cancel_event = threading.Event()
         self._operation_source = ""
 
-        self.recent_projects = [
-            str(path) for path in config.get("recent_projects", [])[:10]
-        ]
+        self.recent_projects = _str_history(config.get("recent_projects", []))
         self.recent_menu: tk.Menu | None = None
         raw_last_ext = str(config.get("last_file_extension", "")).strip().lower()
         if raw_last_ext and not raw_last_ext.startswith("."):
@@ -3771,15 +3795,18 @@ class BundlerGUI:
     # Setup helpers
 
     def _apply_initial_geometry(self) -> None:
+        width, height = 800, 700
+        screen_width = self.root.winfo_screenwidth()
+        screen_height = self.root.winfo_screenheight()
+        x = (screen_width - width) // 2
+        y = (screen_height - height) // 2
         geometry = self.config.get("geometry")
-        if geometry:
-            self.root.geometry(geometry)
+        if isinstance(geometry, str) and geometry:
+            try:
+                self.root.geometry(geometry)
+            except tk.TclError:
+                self.root.geometry(f"{width}x{height}+{x}+{y}")
         else:
-            width, height = 800, 700
-            screen_width = self.root.winfo_screenwidth()
-            screen_height = self.root.winfo_screenheight()
-            x = (screen_width - width) // 2
-            y = (screen_height - height) // 2
             self.root.geometry(f"{width}x{height}+{x}+{y}")
         self.root.minsize(720, 560)
 
@@ -3916,7 +3943,6 @@ class BundlerGUI:
             text="Browse",
             command=self.select_source,
             cursor="hand2",
-            width=BUTTON_WIDTH,
         )
         self.source_button.grid(row=0, column=2, padx=(8, 0))
 
@@ -3942,7 +3968,6 @@ class BundlerGUI:
             text="Browse",
             command=self.select_against_bundle,
             cursor="hand2",
-            width=BUTTON_WIDTH,
         )
         self.against_button.grid(row=0, column=2, padx=(8, 0))
 
@@ -3965,7 +3990,6 @@ class BundlerGUI:
             text="Add",
             command=self.add_source_files,
             cursor="hand2",
-            width=BUTTON_WIDTH,
         )
         self.add_files_button.pack(side=tk.LEFT)
         self.remove_files_button = ChamferButton(
@@ -3974,7 +3998,6 @@ class BundlerGUI:
             command=self.remove_selected_files,
             cursor="",
             state="disabled",
-            width=BUTTON_WIDTH,
         )
         self.remove_files_button.pack(side=tk.LEFT, padx=(8, 0))
         self.clear_files_button = ChamferButton(
@@ -3984,7 +4007,6 @@ class BundlerGUI:
             cursor="",
             style="Danger.TButton",
             state="disabled",
-            width=BUTTON_WIDTH,
         )
         self.clear_files_button.pack(side=tk.LEFT, padx=(8, 0))
 
@@ -4035,7 +4057,6 @@ class BundlerGUI:
             text="Select",
             command=self.select_destination,
             cursor="hand2",
-            width=BUTTON_WIDTH,
         )
         self.destination_button.grid(row=0, column=2, padx=(8, 0))
 
@@ -4068,7 +4089,6 @@ class BundlerGUI:
             command=self.start_operation,
             style="Accent.TButton",
             cursor="hand2",
-            width=BUTTON_WIDTH,
         )
         self.execute_button.grid(row=0, column=2, padx=(8, 0))
         right_actions = ttk.Frame(actions, style="App.TFrame")
@@ -4078,7 +4098,6 @@ class BundlerGUI:
             text="Options",
             command=self.show_options,
             cursor="hand2",
-            width=BUTTON_WIDTH,
         )
         self.options_button.pack(side=tk.LEFT, padx=(0, 8))
         self.cancel_button = ChamferButton(
@@ -4087,7 +4106,6 @@ class BundlerGUI:
             command=self.cancel_operation,
             cursor="",
             state="disabled",
-            width=BUTTON_WIDTH,
         )
         self.cancel_button.pack(side=tk.LEFT)
 
@@ -4457,14 +4475,14 @@ class BundlerGUI:
             entry = (label, f"*{ext}")
             if entry not in filetypes:
                 filetypes.append(entry)
-        filetypes.append(("All files", "*.*"))
+        filetypes.append(("All files", "*"))
         return filetypes
 
     def select_source(self) -> None:
         if self.current_mode == "patch":
             selected = select_file(
                 "Select Patch File",
-                [("Patch files", "*.patch *.diff"), ("All files", "*.*")],
+                [("Patch files", "*.patch *.diff"), ("All files", "*")],
                 parent=self.root,
             )
         elif self.current_mode == "split":
@@ -4899,7 +4917,7 @@ class BundlerGUI:
     def open_project(self) -> None:
         filename = select_file(
             "Open Project File",
-            [("JSON files", "*.json"), ("All files", "*.*")],
+            [("JSON files", "*.json"), ("All files", "*")],
             parent=self.root,
         )
         if filename:
@@ -4922,7 +4940,9 @@ class BundlerGUI:
         if not isinstance(project_config, dict):
             raise TypeError("Project file does not contain a JSON object.")
 
-        if "extensions" in project_config:
+        if "extensions" in project_config and isinstance(
+            project_config["extensions"], dict
+        ):
             for ext in DEFAULT_EXTENSIONS:
                 self.extension_vars[ext].set(
                     bool(project_config["extensions"].get(ext, True))
@@ -5028,7 +5048,7 @@ class BundlerGUI:
             parent=self.root,
             title="Save Project File",
             defaultextension="json",
-            filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
+            filetypes=[("JSON files", "*.json"), ("All files", "*")],
         )
         if not filename:
             return
@@ -5304,7 +5324,6 @@ class OptionsDialog(_ToplevelBase):
             text="Add",
             command=self.add_filter,
             cursor="hand2",
-            width=BUTTON_WIDTH,
         )
         self.add_filter_button.pack(side=tk.LEFT)
         self.edit_filter_button = ChamferButton(
@@ -5313,7 +5332,6 @@ class OptionsDialog(_ToplevelBase):
             command=self.edit_filter,
             cursor="",
             state="disabled",
-            width=BUTTON_WIDTH,
         )
         self.edit_filter_button.pack(side=tk.LEFT, padx=(8, 0))
         self.remove_filter_button = ChamferButton(
@@ -5322,7 +5340,6 @@ class OptionsDialog(_ToplevelBase):
             command=self.remove_filter,
             cursor="",
             state="disabled",
-            width=BUTTON_WIDTH,
         )
         self.remove_filter_button.pack(side=tk.LEFT, padx=(8, 0))
         self.toggle_filter_button = ChamferButton(
@@ -5331,7 +5348,6 @@ class OptionsDialog(_ToplevelBase):
             command=self.toggle_selected_filter,
             cursor="",
             state="disabled",
-            width=BUTTON_WIDTH,
         )
         self.toggle_filter_button.pack(side=tk.LEFT, padx=(8, 0))
 
@@ -5449,7 +5465,7 @@ class OptionsDialog(_ToplevelBase):
         )
         self.local_max_file_lines_spin = ttk.Spinbox(
             llm_tab,
-            from_=0,
+            from_=2,
             to=100000,
             increment=10,
             textvariable=self.local_max_file_lines_var,
@@ -5475,14 +5491,12 @@ class OptionsDialog(_ToplevelBase):
             text="Cancel",
             command=self.cancel,
             cursor="hand2",
-            width=BUTTON_WIDTH,
         ).pack(side=tk.RIGHT)
         ChamferButton(
             button_frame,
             text="Apply",
             command=self.apply,
             cursor="hand2",
-            width=BUTTON_WIDTH,
         ).pack(side=tk.RIGHT, padx=(0, 8))
         ChamferButton(
             button_frame,
@@ -5490,7 +5504,6 @@ class OptionsDialog(_ToplevelBase):
             command=self.ok,
             style="Accent.TButton",
             cursor="hand2",
-            width=BUTTON_WIDTH,
         ).pack(side=tk.RIGHT, padx=(0, 8))
 
     # Filter helpers ----------------------------------------------------
@@ -5689,12 +5702,23 @@ class OptionsDialog(_ToplevelBase):
         if profile == "read":
             raw_max = self.local_max_file_lines_var.get().strip()
             if raw_max:
+                invalid_max = False
                 try:
                     parsed = int(raw_max)
+                except ValueError:
+                    invalid_max = True
+                else:
                     if parsed >= 2:
                         max_file_lines = parsed
-                except ValueError:
-                    max_file_lines = None
+                    else:
+                        invalid_max = True
+                if invalid_max:
+                    GMessageBox.showwarning(
+                        "Invalid Max File Lines",
+                        "Max file lines must be an integer of at least 2. "
+                        "Elision disabled.",
+                        parent=self,
+                    )
         self.parent.bundle_options = replace(
             self.local_options,
             profile=profile,
@@ -6015,7 +6039,11 @@ def run_cli() -> int:
         if password and not zip_output:
             print("Error: --password requires ZIP output or a .zip output path.")
             return 1
-        member_name = output_path.name
+        member_name = (
+            output_path.stem
+            if output_path.suffix.lower() == ".zip"
+            else output_path.name
+        )
         if zip_output and output_path.suffix.lower() != ".zip":
             output_path = output_path.with_suffix(".zip")
             output = str(output_path)

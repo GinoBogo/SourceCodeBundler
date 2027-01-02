@@ -91,6 +91,7 @@ Project files store:
 
 - The **Extensions** tab uses standard checkboxes.
 - The **Filters** tab provides Add, Edit, Remove, and Toggle buttons; double-clicking a rule also opens the editor. Suggested exclusions: `*.lock`, `node_modules`, `dist`, `build`, `.venv`, `__pycache__` (not applied automatically).
+- Filter rules match the file basename or any component of the bundle-relative path (the path shown in bundle markers and the index), never ancestors of the source or output location. A rule equal to the merged folder's own name matches the whole tree, consistently for merge and split.
 - The **LLM** tab configures the bundle profile, index hashes, docs inclusion, line-number gutter, token mode, ordering, map mode and max file lines. Map and elision controls are available only in the `read` profile.
 - Changes are staged locally: use **OK** or **Apply** to commit them, or **Cancel** to discard them.
 
@@ -172,7 +173,7 @@ python source_code_bundler.py --patch changes.patch /path/to/target --strip 2
 - `--help` includes usage examples.
 - The CLI returns exit code `0` on success and `1` on operation failures; argparse usage errors exit `2`.
 - `--strip` controls the `patch -p` value for patch mode (default `0`).
-- `--zip` writes merge output as a ZIP archive (or reads a ZIP archive during split); add `--password` (or set `SCB_ZIP_PASSWORD`) for optional password protection. Unencrypted ZIP support uses only the Python standard library; password protection requires system `zip`/`unzip`.
+- `--zip` writes merge output as a ZIP archive (or reads a ZIP archive during split); add `--password` (or set `SCB_ZIP_PASSWORD`) for optional password protection. Unencrypted ZIP support uses only the Python standard library; password protection requires system `zip`/`unzip`. ZIP inputs are also detected by signature even without a `.zip` extension.
 
 ### Bundle Format (v2.1)
 

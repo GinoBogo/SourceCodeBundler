@@ -1198,7 +1198,10 @@ class TestSourceCodeBundler(unittest.TestCase):
         import tkinter as tk
 
         # Create a minimal root window (won't actually show)
-        root = tk.Tk()
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("Tk is not available")
         root.withdraw()  # Hide the window
 
         try:

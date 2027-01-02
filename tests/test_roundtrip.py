@@ -10,7 +10,6 @@ Covers the LLM-oriented bundle improvements end to end:
 - Line-number gutters, map/elision output, profiles, and editable enforcement.
 - v2.0 bundle compatibility and token estimation fallbacks.
 - CLI validation, smart ordering, docs inclusion, and GUI option persistence.
-- EDIT FILE SEARCH/REPLACE processing in dry-run and atomic write modes.
 
 Run with:
     python -m pytest -q tests/test_roundtrip.py
@@ -23,6 +22,7 @@ import os
 import re
 import shutil
 import sys
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1115,6 +1115,267 @@ def test_gui_llm_options_and_persistence(tmp_path: Path):
         assert app.restore_encoding.get() is True
         assert app.force_readonly.get() is True
         assert app.against_bundle_var.get() == "/path/original.py"
+    finally:
+        with patch.object(scb, "save_config"), contextlib.suppress(tk.TclError):
+            if root.winfo_exists():
+                root.destroy()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for bug fixes
+
+
+def test_zip_signature_detects_extensionless_archives(tmp_path: Path):
+    src = tmp_path / "project"
+    write_text(src / "a.py", "print('a')\n")
+    bundle = tmp_path / "bundle.txt"
+    scb.merge_source_folder(str(src), str(bundle), extensions=[".py"])
+    archive = tmp_path / "archive_noext"
+    scb.create_zip_archive(archive, bundle, member_name="bundle.txt")
+
+    assert scb.is_zip_archive(archive) is True
+    assert scb.zip_requires_password(archive) is False
+
+    out = tmp_path / "out"
+    scb.split_source_code(str(archive), str(out), overwrite=True)
+    assert read_exact(out / "project" / "a.py") == "print('a')\n"
+
+
+@pytest.mark.skipif(
+    shutil.which("zip") is None or shutil.which("unzip") is None,
+    reason="system zip/unzip required for encrypted archives",
+)
+def test_zip_password_detection_extensionless(tmp_path: Path):
+    src = tmp_path / "project"
+    write_text(src / "a.py", "print('secret')\n")
+    bundle = tmp_path / "bundle.txt"
+    scb.merge_source_folder(str(src), str(bundle), extensions=[".py"])
+    archive = tmp_path / "secret_archive"
+    scb.create_zip_archive(
+        archive, bundle, member_name="bundle.txt", password="secret"
+    )
+
+    assert scb.is_zip_archive(archive) is True
+    assert scb.zip_requires_password(archive) is True
+
+    out_wrong = tmp_path / "wrong"
+    with pytest.raises(ValueError):
+        scb.split_source_code(
+            str(archive), str(out_wrong), overwrite=True, password="wrong"
+        )
+    assert not (out_wrong / "project" / "a.py").exists()
+
+    out_ok = tmp_path / "ok"
+    scb.split_source_code(str(archive), str(out_ok), overwrite=True, password="secret")
+    assert read_exact(out_ok / "project" / "a.py") == "print('secret')\n"
+
+
+def test_filters_match_bundle_relative_paths_only(tmp_path: Path):
+    src = tmp_path / "dist" / "project"
+    write_text(src / "keep.py", "print('keep')\n")
+    write_text(src / "src" / "main.py", "print('main')\n")
+    write_text(src / "node_modules" / "junk.py", "print('junk')\n")
+
+    bundle = tmp_path / "bundle.py"
+    filters = [
+        {"rule": "dist", "active": True},
+        {"rule": "node_modules", "active": True},
+    ]
+    scb.merge_source_folder(
+        str(src), str(bundle), extensions=[".py"], filters=filters
+    )
+    content = bundle_text(bundle)
+    assert "project/keep.py" in content
+    assert "project/src/main.py" in content
+    assert "project/node_modules/junk.py" not in content
+
+    out = tmp_path / "build" / "out"
+    scb.split_source_code(
+        str(bundle),
+        str(out),
+        overwrite=True,
+        filters=[{"rule": "build", "active": True}],
+    )
+    assert read_exact(out / "project" / "keep.py") == "print('keep')\n"
+    assert read_exact(out / "project" / "src" / "main.py") == "print('main')\n"
+
+    file_root = tmp_path / "dist" / "app"
+    keep_file = file_root / "keep.py"
+    dropped_file = file_root / "sub" / "drop.py"
+    write_text(keep_file, "print('keep')\n")
+    write_text(dropped_file, "print('drop')\n")
+    file_bundle = tmp_path / "files_bundle.py"
+    scb.merge_source_files(
+        [str(keep_file), str(dropped_file)],
+        str(file_bundle),
+        extensions=[".py"],
+        filters=[
+            {"rule": "dist", "active": True},
+            {"rule": "sub", "active": True},
+        ],
+    )
+    file_content = bundle_text(file_bundle)
+    assert "keep.py" in file_content
+    assert "drop.py" not in file_content
+    assert scb._matches_filter(Path("/tmp/dist/project/a.py"), filters) is False
+    assert scb._matches_filter(Path("project/a.py"), filters) is False
+    assert scb._matches_filter(Path("node_modules/a.py"), filters) is True
+
+    # A rule matching the merged folder's own name filters the whole tree.
+    with pytest.raises(ValueError):
+        scb.merge_source_folder(
+            str(src),
+            str(tmp_path / "none.py"),
+            extensions=[".py"],
+            filters=[{"rule": "project", "active": True}],
+        )
+
+
+def test_bare_markers_accepted_and_escaped(tmp_path: Path):
+    src = tmp_path / "project"
+    original = (
+        "print('before')\n"
+        "[[ SCB ]] START FILE: fake.py\n"
+        "print('after')\n"
+    )
+    write_text(src / "a.py", original)
+    bundle = tmp_path / "bundle.py"
+    scb.merge_source_folder(str(src), str(bundle), extensions=[".py"])
+    content = bundle_text(bundle)
+    assert f"{scb.CONTENT_ESCAPE_PREFIX}[[ SCB ]] START FILE: fake.py" in content
+
+    out = tmp_path / "restored"
+    scb.split_source_code(str(bundle), str(out), overwrite=True)
+    assert read_exact(out / "project" / "a.py") == original
+
+    hand_bundle = tmp_path / "hand_bundle.py"
+    write_text(
+        hand_bundle,
+        "[[ SCB ]] START FILE: project/one.py\n"
+        "print('one')\n"
+        "[[ SCB ]] END FILE: project/one.py\n\n"
+        "[[ SCB ]] START FILE: project/two.py\n"
+        "print('two')\n"
+        "[[ SCB ]] END FILE: project/two.py\n",
+    )
+    out_hand = tmp_path / "hand_out"
+    result = scb.split_source_code(str(hand_bundle), str(out_hand), overwrite=True)
+    assert result.report["structural"] == []
+    assert read_exact(out_hand / "project" / "one.py") == "print('one')\n"
+    assert read_exact(out_hand / "project" / "two.py") == "print('two')\n"
+
+
+def test_error_marker_lookalike_preserved_in_block(tmp_path: Path):
+    bundle = tmp_path / "bundle.py"
+    write_text(
+        bundle,
+        "# [[ SCB ]] START FILE: project/a.py\n"
+        "print('before')\n"
+        "# [[ SCB ]] ERROR: note\n"
+        "print('after')\n"
+        "# [[ SCB ]] END FILE: project/a.py\n",
+    )
+    out = tmp_path / "out"
+    result = scb.split_source_code(str(bundle), str(out), overwrite=True)
+    assert result.report["structural"] == []
+    assert read_exact(out / "project" / "a.py") == (
+        "print('before')\n# [[ SCB ]] ERROR: note\nprint('after')\n"
+    )
+
+
+def test_map_leading_lines_get_sentinel():
+    python_map = scb._map_python(
+        '"""Module docstring."""\n'
+        "# Copyright\n"
+        "\n"
+        "import os\n"
+        "\n"
+        "def f():\n"
+        "    return os.name\n"
+    )
+    assert python_map.startswith("...\n")
+    assert "import os" in python_map
+
+    c_map = scb._map_content(
+        "/* header */\n"
+        "#include <stdio.h>\n"
+        "#include <stdlib.h>\n"
+        "int main(void) { return 0; }\n",
+        ".c",
+    )
+    assert c_map.startswith("...\n")
+    assert "#include <stdio.h>" in c_map
+
+
+def test_cli_zip_member_name_is_stem(tmp_path: Path):
+    src = tmp_path / "project"
+    write_text(src / "a.py", "print('a')\n")
+    output = tmp_path / "x.zip"
+    with patch.object(
+        sys, "argv", ["source_code_bundler.py", "--merge", str(src), str(output)]
+    ):
+        assert scb.run_cli() == 0
+    with zipfile.ZipFile(output) as archive:
+        assert archive.namelist() == ["x"]
+
+
+def test_config_schema_guards(tmp_path: Path):
+    assert scb._dedupe_filter_rules(["x"]) == []
+    assert scb._dedupe_filter_rules({"rule": "x"}) == []
+    assert scb._dedupe_filter_rules([{"rule": "x"}, "bad", None]) == [
+        {"rule": "x", "active": True}
+    ]
+    assert scb._copy_filter_rules(None) == []
+    assert scb._copy_filter_rules(["x"]) == []
+    assert scb._copy_filter_rules({"a": 1}) == []
+    assert scb._copy_filter_rules([{"rule": "x", "active": False}]) == [
+        {"rule": "x", "active": False}
+    ]
+    assert scb._str_history("abc") == []
+    assert scb._str_history(None) == []
+    assert scb._str_history([1, "a", 3], limit=2) == ["1", "a"]
+
+    try:
+        import tkinter as tk
+    except ImportError:
+        pytest.skip("Tk is not available")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("Tk is not available")
+    root.withdraw()
+    try:
+        app = scb.BundlerGUI(
+            root,
+            {
+                "extensions": [".py"],
+                "filters": ["x"],
+                "merge_source_history": 5,
+                "recent_projects": {"a": 1},
+                "geometry": 123,
+            },
+        )
+        assert app.filter_rules == []
+        assert app.merge_source_history == []
+        assert app.recent_projects == []
+        assert ("All files", "*") in app._build_filetypes()
+        app._apply_project_config(
+            {
+                "extensions": [".py"],
+                "filters": ["x"],
+                "merge_source_history": 5,
+            }
+        )
+        assert app.filter_rules == []
+
+        dialog = scb.OptionsDialog(app)
+        dialog.on_profile_change("read")
+        dialog.local_max_file_lines_var.set("1")
+        with patch.object(scb.GMessageBox, "showwarning") as warning:
+            dialog.apply()
+        warning.assert_called_once()
+        assert app.bundle_options.max_file_lines is None
+        dialog.cancel()
     finally:
         with patch.object(scb, "save_config"), contextlib.suppress(tk.TclError):
             if root.winfo_exists():
